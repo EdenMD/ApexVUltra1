@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/math-latex-explainer.html
+  ─────────────────────────────────────────────────────────────────────────
+  A data-driven, audio-synced math tutoring board. Renders LaTeX (via
+  KaTeX) and choreographs it — write / move / erase / highlight / circle /
+  strike-through — against the ACTUAL spoken words of the scene's TTS
+  narration, using the engine's audioSync feature (see AUDIOSYNC.md).
+
+  ARCHITECTURE (as requested):
+    window.__APEX_DATA__   → the COMMAND list. What to draw, where, and
+                              what triggers it. Static, injected once,
+                              before recording starts (DataInjection.md).
+    window.__APEX_AUDIO__ /
+    the 'apexframe' event  → the TIMING MAP. Real word-by-word TTS timing
+                              for THIS scene, injected/dispatched by the
+                              engine every frame (AUDIOSYNC.md).
+
+  A command doesn't know or care what second it fires at — it declares
+  "fire when the narrator says 'sixteen' for the 1st time" and the engine's
+  real word timings (which come from whatever you actually wrote in
+  scene.tts.text) decide the real second. That's the "commanding vs
+  timing mapper" split from the brief.
+
+  REQUIRES:  layer.audioSync: true   (word timings don't exist otherwise)
+  BLIND SPOT THIS COVERS: the engine has no LaTeX/equation layer at all —
+  same rationale as ApexCasing/code-block.html for syntax-highlighted code.
+
+  ── window.__APEX_DATA__ shape ─────────────────────────────────────────
+  {
+    title:        string,              // optional, shown top of stage
+    theme: {                            // all optional, sane defaults below
+      bg, text, accent, muted, glow
+    },
+    defaultFontSize: number,            // px, KaTeX base size (default 88)
+    captionSafe:  boolean,              // default true — keeps content
+                                         // above y:1640 (engine caption zone)
+    commands: [
+      {
+        id:        string,              // required for write/replace/moveTo/
+                                         // erase/highlight/circle/line/
+                                         // fadeGroup targets + afterId chains
+        type:      'write'|'replace'|'moveTo'|'erase'|'highlight'
+                   |'circle'|'line'|'fadeGroup'|'clearAll',
+        trigger: {
+          // exactly one of:
+          wordText:   string,           // fires on the Nth time this word
+          occurrence: number,           // (normalized, punctuation-stripped,
+                                         // case-insensitive) is spoken. Word
+                                         // text must literally appear in
+                                         // scene.tts.text — timings are a
+                                         // straight split of that text.
+          atSeconds:  number,           // OR: fixed scene-relative time
+          afterId:    string,           // OR: fires `offset` seconds after
+          offset:     number,           // the command with this id fired
+        },
+        // type: 'write' -----------------------------------------------
+        latex:  string,   x: number, y: number,   // stage px (1080x1920)
+        color:  string,   size: number,           // optional overrides
+        anchor: 'center'|'left'|'right',           // default 'center'
+        // type: 'replace' -----------------------------------------------
+        // target: id, latex: new string
+        // type: 'moveTo' -----------------------------------------------
+        // target: id, x, y (new center position)
+        // type: 'erase' / 'highlight' / 'circle' / 'line' ---------------
+        // target: id
+        // type: 'fadeGroup' ----------------------------------------------
+        // targets: [id, id, ...], opacity: number (default 0.28)
+        target:  string,   targets: string[],
+        duration: number,  // seconds, anim length (default 0.42)
+        holdSec:  number,  // 'highlight' glow hold time (default 0.55)
+      },
+    ],
+  }
+
+  Fallback safety net: if a word-based trigger never matches (retyped
+  narration, TTS mispronunciation, whatever), every command still fires
+  automatically at duration - 0.15s so nothing is ever silently skipped —
+  it just loses its narration-sync and appears near the end instead.
+  Check the console log for "[MathExplainer] fallback-fired" if you see
+  that happen.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 1080px; height: 1920px;
+    background: var(--bg, #0a0a12); overflow: hidden;
+    font-family: 'Georgia', 'Times New Roman', serif;
+  }
+  #stage { position: relative; width: 1080px; height: 1920px; }
+
+  #title {
+    position: absolute; top: 90px; left: 0; width: 1080px;
+    text-align: center; font-family: Arial, sans-serif;
+    font-weight: 800; font-size: 46px; letter-spacing: 1px;
+    color: var(--muted, rgba(255,255,255,0.55));
+    text-transform: uppercase;
+  }
+
+  .math-el {
+    position: absolute; transform: translate(-50%, -50%) scale(0.001);
+    opacity: 0; color: var(--text, #ffffff);
+    filter: drop-shadow(0 0 0px transparent);
+    will-change: transform, opacity, left, top, filter;
+  }
+  .math-el .katex { font-size: 1em; }
+
+  #fx-layer {
+    position: absolute; top: 0; left: 0; width: 1080px; height: 1920px;
+    pointer-events: none;
+  }
+
+  #ready-flag { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="title"></div>
+  <div id="mathLayer"></div>
+  <svg id="fx-layer" viewBox="0 0 1080 1920"></svg>
+</div>
+<div id="ready-flag"></div>
+
+<script>
+(function () {
+  const DATA  = window.__APEX_DATA__ || {};
+  const theme = Object.assign({
+    bg: '#0a0a12', text: '#ffffff', accent: '#ffdd00',
+    muted: 'rgba(255,255,255,0.55)', glow: '#ffdd00',
+  }, DATA.theme || {});
+  document.documentElement.style.setProperty('--bg', theme.bg);
+  document.documentElement.style.setProperty('--text', theme.text);
+  document.documentElement.style.setProperty('--muted', theme.muted);
+
+  const DEFAULT_SIZE  = DATA.defaultFontSize || 88;
+  const CAPTION_SAFE  = DATA.captionSafe !== false;   // default true
+  const CAPTION_LIMIT = 1640;
+
+  const titleEl = document.getElementById('title');
+  if (DATA.title) titleEl.textContent = DATA.title;
+
+  const mathLayer = document.getElementById('mathLayer');
+  const fxLayer   = document.getElementById('fx-layer');
+
+  // ── Element registry ────────────────────────────────────────────────
+  // id -> { el, x, y, size, color, state, animStart, animDur, fromX,
+  //         fromY, toX, toY, opacityTarget, mode }
+  const els = {};
+
+  function clampY(y) {
+    if (!CAPTION_SAFE) return y;
+    return Math.min(y, CAPTION_LIMIT - 40);
+  }
+
+  function makeEl(cmd) {
+    const el = document.createElement('div');
+    el.className = 'math-el';
+    el.style.left  = cmd.x + 'px';
+    el.style.top   = clampY(cmd.y) + 'px';
+    el.style.fontSize = (cmd.size || DEFAULT_SIZE) + 'px';
+    el.style.color = cmd.color || theme.text;
+    mathLayer.appendChild(el);
+    renderLatex(el, cmd.latex);
+    const rec = {
+      el, x: cmd.x, y: clampY(cmd.y),
+      size: cmd.size || DEFAULT_SIZE, color: cmd.color || theme.text,
+      state: 'entering', animStart: null, animDur: cmd.duration || 0.42,
+      fromX: cmd.x, fromY: clampY(cmd.y), toX: cmd.x, toY: clampY(cmd.y),
+      erasing: false,
+    };
+    els[cmd.id] = rec;
+    return rec;
+  }
+
+  function renderLatex(el, latex) {
+    try {
+      window.katex.render(String(latex), el, { throwOnError: false, displayMode: false });
+    } catch (e) {
+      el.textContent = String(latex);
+    }
+  }
+
+  // ── Easing ───────────────────────────────────────────────────────────
+  function easeOutBack(p) {
+    const c1 = 1.70158, c3 = c1 + 1;
+    return 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2);
+  }
+  function easeInOut(p) { return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; }
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  // ── Trigger engine ───────────────────────────────────────────────────
+  const commands   = Array.isArray(DATA.commands) ? DATA.commands.slice() : [];
+  const wordCounts  = {};   // normalized word -> times seen so far
+  const firedAt     = {};   // command id -> scene time it fired (for afterId chains)
+  const firedFlag   = new Set();
+  let lastWordStart = null;
+
+  function normWord(w) {
+    return String(w || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function triggerReady(cmd, t) {
+    const trg = cmd.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText);
+      const occ  = trg.occurrence || 1;
+      return wordCounts[want] === occ && cmd._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    if (trg.afterId !== undefined) {
+      const base = firedAt[trg.afterId];
+      return base !== undefined && t >= base + (trg.offset || 0);
+    }
+    return false;
+  }
+
+  function fire(cmd, t, tag) {
+    if (firedFlag.has(cmd.id + '::' + commands.indexOf(cmd))) return;
+    firedFlag.add(cmd.id + '::' + commands.indexOf(cmd));
+    firedAt[cmd.id] = t;
+    if (tag === 'fallback') console.log('[MathExplainer] fallback-fired:', cmd.id || cmd.type, 'at t=' + t.toFixed(2));
+    runAction(cmd, t);
+  }
+
+  function runAction(cmd, t) {
+    switch (cmd.type) {
+      case 'write': {
+        const rec = makeEl(cmd);
+        rec.animStart = t;
+        break;
+      }
+      case 'replace': {
+        const rec = els[cmd.target]; if (!rec) return;
+        renderLatex(rec.el, cmd.latex);
+        rec.state = 'entering'; rec.animStart = t; rec.animDur = cmd.duration || 0.3;
+        break;
+      }
+      case 'moveTo': {
+        const rec = els[cmd.target]; if (!rec) return;
+        rec.fromX = rec.x; rec.fromY = rec.y;
+        rec.toX = cmd.x; rec.toY = clampY(cmd.y);
+        rec.state = 'moving'; rec.animStart = t; rec.animDur = cmd.duration || 0.5;
+        break;
+      }
+      case 'erase': {
+        const rec = els[cmd.target]; if (!rec) return;
+        rec.state = 'erasing'; rec.animStart = t; rec.animDur = cmd.duration || 0.35;
+        break;
+      }
+      case 'highlight': {
+        const rec = els[cmd.target]; if (!rec) return;
+        rec.state = 'highlighting'; rec.animStart = t;
+        rec.animDur = cmd.holdSec || 0.55;
+        break;
+      }
+      case 'circle':  drawFx('circle', cmd, t); break;
+      case 'line':    drawFx('line', cmd, t); break;
+      case 'fadeGroup': {
+        (cmd.targets || []).forEach((id) => {
+          const rec = els[id]; if (!rec) return;
+          rec.fadeTarget = cmd.opacity !== undefined ? cmd.opacity : 0.28;
+          rec.fadeStart = t; rec.fadeDur = cmd.duration || 0.4;
+          rec.fadeFrom = parseFloat(rec.el.style.opacity || '1');
+        });
+        break;
+      }
+      case 'clearAll': {
+        Object.keys(els).forEach((id) => {
+          const rec = els[id];
+          rec.state = 'erasing'; rec.animStart = t; rec.animDur = cmd.duration || 0.3;
+        });
+        break;
+      }
+    }
+  }
+
+  // fx-layer: animated circle / strike-through drawn around an element's bbox
+  const fxState = [];
+  function drawFx(kind, cmd, t) {
+    const rec = els[cmd.target]; if (!rec) return;
+    fxState.push({ kind, rec, start: t, dur: cmd.duration || 0.6, color: cmd.color || theme.accent });
+  }
+
+  function updateFx(t) {
+    fxLayer.innerHTML = '';
+    fxState.forEach((fx) => {
+      const p = clamp01((t - fx.start) / fx.dur);
+      if (p <= 0) return;
+      const bx = fx.rec.x, by = fx.rec.y;
+      const w  = fx.rec.el.offsetWidth  || 120;
+      const h  = fx.rec.el.offsetHeight || 80;
+      if (fx.kind === 'circle') {
+        const rx = w * 0.72, ry = h * 0.85;
+        const c  = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+        c.setAttribute('cx', bx); c.setAttribute('cy', by);
+        c.setAttribute('rx', rx); c.setAttribute('ry', ry);
+        c.setAttribute('fill', 'none');
+        c.setAttribute('stroke', fx.color);
+        c.setAttribute('stroke-width', 6);
+        c.setAttribute('stroke-linecap', 'round');
+        const circumference = 2 * Math.PI * Math.max(rx, ry) * 1.15;
+        c.setAttribute('stroke-dasharray', circumference);
+        c.setAttribute('stroke-dashoffset', circumference * (1 - easeInOut(p)));
+        fxLayer.appendChild(c);
+      } else if (fx.kind === 'line') {
+        const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        const x1 = bx - w * 0.6, y1 = by + h * 0.35;
+        const x2 = bx + w * 0.6, y2 = by - h * 0.35;
+        l.setAttribute('x1', x1); l.setAttribute('y1', y1);
+        l.setAttribute('x2', x1 + (x2 - x1) * easeInOut(p));
+        l.setAttribute('y2', y1 + (y2 - y1) * easeInOut(p));
+        l.setAttribute('stroke', fx.color);
+        l.setAttribute('stroke-width', 7);
+        l.setAttribute('stroke-linecap', 'round');
+        fxLayer.appendChild(l);
+      }
+    });
+  }
+
+  // ── Per-frame element animation ─────────────────────────────────────
+  function updateElements(t) {
+    Object.values(els).forEach((rec) => {
+      // position (idle or mid-move)
+      if (rec.state === 'moving') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        const e = easeInOut(p);
+        rec.x = rec.fromX + (rec.toX - rec.fromX) * e;
+        rec.y = rec.fromY + (rec.toY - rec.fromY) * e;
+        rec.el.style.left = rec.x + 'px';
+        rec.el.style.top  = rec.y + 'px';
+        rec.el.style.transform = `translate(-50%,-50%) scale(1)`;
+        if (p >= 1) { rec.state = 'idle'; rec.x = rec.toX; rec.y = rec.toY; }
+      } else if (rec.state === 'entering') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        const scale = Math.max(0, easeOutBack(p));
+        rec.el.style.transform = `translate(-50%,-50%) scale(${scale})`;
+        rec.el.style.opacity   = String(clamp01(p * 1.4));
+        if (p >= 1) rec.state = 'idle';
+      } else if (rec.state === 'erasing') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        const scale = 1 - p * 0.4;
+        rec.el.style.transform = `translate(-50%,-50%) scale(${scale})`;
+        rec.el.style.opacity   = String(1 - p);
+        if (p >= 1) { rec.el.style.display = 'none'; rec.state = 'gone'; }
+      } else if (rec.state === 'highlighting') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        const glow = Math.sin(p * Math.PI) * 26;
+        rec.el.style.filter = `drop-shadow(0 0 ${glow}px ${theme.glow})`;
+        rec.el.style.color  = p < 0.85 ? theme.accent : rec.color;
+        if (p >= 1) { rec.state = 'idle'; rec.el.style.filter = 'none'; rec.el.style.color = rec.color; }
+      }
+      // independent fade (fadeGroup), layered on top of whatever state above
+      if (rec.fadeTarget !== undefined) {
+        const p = clamp01((t - rec.fadeStart) / rec.fadeDur);
+        const op = rec.fadeFrom + (rec.fadeTarget - rec.fadeFrom) * easeInOut(p);
+        if (rec.state !== 'entering' && rec.state !== 'erasing') rec.el.style.opacity = String(op);
+      }
+    });
+  }
+
+  // ── Main frame handler ───────────────────────────────────────────────
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm] || 0) + 1;
+      commands.forEach((cmd) => {
+        if (cmd.trigger && cmd.trigger.wordText !== undefined) cmd._wordArmed = true;
+      });
+    }
+
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (firedFlag.has(key)) return;
+      if (triggerReady(cmd, t)) fire(cmd, t);
+    });
+
+    updateElements(t);
+    updateFx(t);
+  });
+
+  // Fallback safety net — anything unfired by (sceneDuration - 0.15) fires
+  // anyway so a mismatched word never means a silently missing step.
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null) return;
+    if (t < sceneDur - 0.15) return;
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (!firedFlag.has(key)) fire(cmd, t, 'fallback');
+    });
+  });
+
+  // Signal ready AFTER the apexframe listeners above are attached.
+  document.getElementById('ready-flag').setAttribute('data-ready', '1');
+  document.body.setAttribute('data-ready', '1');
+})();
+</script>
+</body>
+</html>

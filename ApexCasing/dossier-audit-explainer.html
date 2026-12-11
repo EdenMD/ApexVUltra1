@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/dossier-audit-explainer.html
+  ─────────────────────────────────────────────────────────────────────────
+  A data-driven, audio-synced "engineering audit case-file" board — manila
+  folder, typewriter ledger lines, red rubber stamps ("OVER BUDGET",
+  "DELAYED", "GROUNDED"), redaction bars, percentage gauges, and a red-
+  string corkboard for tying evidence together. Built by copying
+  ApexCasing/paper-sticker-explainer.html's architecture wholesale — same
+  static COMMAND list + real-TTS-word trigger engine + fallback safety net
+  — and reskinning it with a different visual vocabulary suited to
+  "is this thing actually good, or just expensive and fragile" investigative
+  content (program cost overruns, missed deadlines, readiness/reliability
+  stats) instead of a friendly explainer.
+
+  ARCHITECTURE: identical to paper-sticker-explainer.html — see that file's
+  header for the full explanation of window.__APEX_DATA__ vs window.__APEX_AUDIO__/
+  the 'apexframe' event. The short version: a command declares "fire when
+  the narrator says 'billion' for the 1st time," never a raw second count,
+  so visuals stay locked to narration even if you re-record with a
+  different TTS voice/speed.
+
+  REQUIRES: layer.audioSync: true for word-based triggers to have any
+  timings to resolve against (atSeconds triggers work without it too).
+
+  WHAT'S DIFFERENT FROM paper-sticker-explainer.html: everything below is
+  ADDITIONAL to that file's command set (sticker/label/icon/draw/photo/
+  tape/pin/arrow/circle/underline/highlightSwipe/string/replace/moveTo/
+  erase/fadeGroup/panZoom/clearAll all still work, unchanged, same fonts
+  system, same Iconify icon support, same base64-photo/kenBurns support):
+    stamp      — a red-ink rubber stamp that slams down onto the page
+                 (COST OVERRUN / DELAYED / GROUNDED / CLASSIFIED, etc.)
+    redact     — a black redaction bar that wipes across a region, either
+                 free-floating or covering an existing element
+    meter      — a horizontal percentage fill bar with a label + big number
+                 (mission-capable rate, cooling headroom, budget growth...)
+    ledgerLine — a typewriter-style line item (label ... dotted leader ...
+                 value) that types itself on character-by-character, like
+                 an itemized budget/finding list
+  Also new vs paper-sticker: configurable canvas size (data.canvas —
+  landscape long-form as well as vertical shorts) and a dark-mode theme
+  toggle (data.theme.mode: 'dark') — see the __APEX_DATA__ shape below.
+
+  NETWORK / CDN DEPENDENCIES: identical to paper-sticker-explainer.html —
+  fonts.googleapis.com (now 'Special Elite' for typewriter ledger/label
+  text and 'Staatliches' for stamp/headline text, in place of the marker/
+  handwriting pair) and code.iconify.design/iconify-icon. Same graceful
+  degradation if the runner has no network — see FONT/ICON FALLBACK below.
+
+  ── window.__APEX_DATA__ shape (only what's NEW vs paper-sticker) ──────
+  {
+    title, captionSafe, fonts, extraCss, commands: [ ... ]
+    // fonts/extraCss keys are the same shape as paper-sticker-explainer.html.
+
+    canvas: { width: number, height: number },
+             // default { width: 1080, height: 1920 } (vertical shorts).
+             // Pass { width: 1920, height: 1080 } for standard landscape
+             // long-form. Every default x/y center, the fx-layer SVG
+             // viewBox, and the caption-safe zone all derive from this.
+    captionSafeY: number,
+             // optional explicit override (px) for where the caption-safe
+             // ceiling sits; default is proportional to canvas.height.
+
+    theme: {  // all optional, sane defaults below
+      mode: 'light' | 'dark',  // 'dark' flips paper/ink AND corrects the
+                                // handful of hardcoded card/track/leader
+                                // colors so dark mode reads as intentional
+      paper, ink, accent, accent2, shadow, paperGrain,   // same as paper-sticker
+    },
+
+    // Every paper-sticker command type still works. New ones:
+    {
+      id, type: 'stamp',
+      text: string,               // e.g. 'OVER BUDGET', 'DELAYED', 'GROUNDED'
+      x: number, y: number, size: number /*default 58*/, rotate: number,
+      color: string /*default theme.accent, i.e. stamp red*/,
+      trigger: { ... },
+    },
+    {
+      id, type: 'redact',
+      x: number, y: number, width: number, height: number, rotate: number,
+      target: string,              // OPTIONAL — if set, covers this
+                                    // element's bounding box instead of
+                                    // x/y/width/height
+      duration: number /*sec, default 0.5 — the wipe-in speed*/,
+      trigger: { ... },
+    },
+    {
+      id, type: 'meter',
+      label: string,                // e.g. 'FULL MISSION CAPABLE'
+      value: number,                 // 0-100
+      x: number, y: number, width: number /*default 620*/,
+      color: string /*fill color, default theme.accent*/,
+      showValue: boolean /*default true — big % number above the bar*/,
+      duration: number /*sec fill animates over, default 1.2*/,
+      trigger: { ... },
+    },
+    {
+      id, type: 'ledgerLine',
+      label: string, value: string,  // both strings — 'value' can be
+                                      // '$2.1 TRILLION', '238 DAYS LATE', etc.
+      x: number, y: number, width: number /*default 700*/, size: number,
+      typeDur: number /*sec to finish typing, default 0.8*/,
+      trigger: { ... },
+    },
+  }
+
+  Fallback safety net, ApexCasing caching (`?tag=`) convention, and the
+  captionSafe y-clamp: identical to paper-sticker-explainer.html. Console-
+  logs "[DossierAudit] fallback-fired" (not "[PaperSticker]") when a
+  word-trigger never matched — check there first if something's missing.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Typewriter / stencil-headline fonts. Override via data.fonts.googleFontsUrl. -->
+<link id="gfonts-link" rel="stylesheet"
+  href="https://fonts.googleapis.com/css2?family=Staatliches&family=Oswald:wght@500;600;700&family=Special+Elite&family=Courier+Prime:wght@400;700&display=swap">
+<!-- Iconify: one custom element, 200+ icon libraries (Material Design Icons,
+     Font Awesome 6, Feather, Tabler, Lucide, Bootstrap Icons, Simple Icons,
+     Twemoji/Noto/Fluent emoji, Streamline, and more) addressed as "prefix:name". -->
+<script src="https://code.iconify.design/iconify-icon/2.1.0/iconify-icon.min.js"></script>
+<style>
+  :root {
+    --paper:   #e9e2ce;
+    --ink:     #201d16;
+    --accent:  #b3242f;
+    --accent2: #c98a1c;
+    --shadow:  rgba(10,8,4,0.4);
+    --card:    #f2ecd9;
+    --track-bg: rgba(0,0,0,0.12);
+    --sticker-font: 'Staatliches', 'Oswald', Impact, sans-serif;
+    --label-font:   'Special Elite', 'Courier Prime', 'Courier New', monospace;
+    --canvas-w: 1080px;
+    --canvas-h: 1920px;
+  }
+  /* Dark mode — toggled via <body class="dark-mode"> when data.theme.mode
+     is 'dark' (set in JS below). Overrides just the handful of values that
+     were hardcoded assuming a light paper (card backgrounds, dotted ledger
+     leader, meter track, redaction contrast) so a dark theme actually
+     reads as intentional rather than "light template with dark paper". */
+  body.dark-mode {
+    --card: #23211c;
+    --track-bg: rgba(255,255,255,0.14);
+  }
+  body.dark-mode .label-text,
+  body.dark-mode .meter-label,
+  body.dark-mode .ledger-row { color: var(--ink); }
+  body.dark-mode .ledger-leader { border-bottom-color: var(--ink); opacity: 0.4; }
+  body.dark-mode .redact-bar { background: #000; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08); }
+  body.dark-mode .photo-frame { border-color: rgba(255,255,255,0.08); }
+  body.dark-mode .stamp-text { mix-blend-mode: normal; opacity: 0.94; }
+  html, body {
+    margin: 0; padding: 0; width: var(--canvas-w); height: var(--canvas-h);
+    background: #101216; overflow: hidden;
+  }
+  /* ── Desk backdrop behind the file, + the paper/folder itself ──────── */
+  #paper-base {
+    position: absolute; inset: 0;
+    background: radial-gradient(ellipse at 50% 30%, #23262c 0%, #101216 75%);
+  }
+  #folder-sheet {
+    position: absolute; left: 40px; right: 40px; top: 50px; bottom: 50px;
+    background: var(--paper); border-radius: 6px;
+    box-shadow: 0 40px 90px rgba(0,0,0,0.55);
+  }
+  #paper-grain {
+    position: absolute; inset: 0; mix-blend-mode: multiply; opacity: 0.5;
+  }
+  #paper-vignette {
+    position: absolute; inset: 0;
+    background: radial-gradient(ellipse at 50% 40%, rgba(0,0,0,0) 55%, rgba(10,8,4,0.2) 100%);
+  }
+  #stage {
+    position: relative; width: var(--canvas-w); height: var(--canvas-h);
+    transform-origin: 50% 50%;
+    will-change: transform;
+  }
+  #title {
+    position: absolute; top: 56px; left: 0; width: var(--canvas-w); text-align: center;
+    font-family: var(--label-font); font-weight: 700; font-size: 28px;
+    color: var(--ink); opacity: 0.65; letter-spacing: 3px; text-transform: uppercase;
+  }
+  #layer-root { position: absolute; inset: 0; }
+  #fx-layer   { position: absolute; top: 0; left: 0; width: var(--canvas-w); height: var(--canvas-h); pointer-events: none; }
+
+  .el { position: absolute; transform-origin: 50% 50%; will-change: transform, opacity; }
+
+  /* Sticker → repurposed as bold condensed headline text (still die-cut-ish) */
+  .sticker-text {
+    font-family: var(--sticker-font); font-weight: 700; white-space: nowrap;
+    -webkit-text-stroke: 8px var(--sticker-stroke, #f2ecd9);
+    paint-order: stroke fill;
+    filter: drop-shadow(5px 7px 0px var(--shadow));
+    color: var(--ink); letter-spacing: 1px;
+  }
+  .sticker-card {
+    border-radius: 10px; box-shadow: 6px 8px 0px var(--shadow);
+    display: flex; align-items: center; justify-content: center;
+    border: 4px solid var(--ink);
+  }
+  .label-text {
+    font-family: var(--label-font); font-weight: 400; color: var(--ink);
+  }
+  .icon-wrap { display: flex; align-items: center; justify-content: center; }
+  .icon-wrap.bg-circle {
+    background: var(--card); border-radius: 50%; border: 4px solid var(--ink);
+    box-shadow: 5px 7px 0px var(--shadow);
+  }
+  .icon-wrap.bg-square {
+    background: var(--card); border-radius: 6px; border: 4px solid var(--ink);
+    box-shadow: 5px 7px 0px var(--shadow);
+  }
+  .photo-frame {
+    background: var(--card); padding: 12px 12px 40px 12px; border-radius: 2px;
+    box-shadow: 5px 8px 0px var(--shadow); border: 1px solid rgba(0,0,0,0.15);
+    box-sizing: border-box; position: relative;
+  }
+  .photo-media-box { width: 100%; height: 100%; overflow: hidden; position: relative; background: #ccc; filter: grayscale(0.15) contrast(1.05); }
+  .photo-media-box img, .photo-media-box video {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    object-fit: cover; transform-origin: center center; will-change: transform;
+  }
+  .photo-caption {
+    position: absolute; left: 0; right: 0; bottom: 6px; text-align: center;
+    font-family: var(--label-font); font-size: 20px; color: #444;
+  }
+  .photo-corner-pin {
+    position: absolute; top: -10px; width: 22px; height: 22px; border-radius: 50%;
+    box-shadow: 0 3px 5px rgba(0,0,0,0.35), inset -3px -3px 4px rgba(0,0,0,0.25), inset 3px 3px 5px rgba(255,255,255,0.4);
+    background: var(--accent);
+  }
+  .tape {
+    width: 150px; height: 42px; background: rgba(200, 138, 28, 0.28);
+    box-shadow: 2px 3px 6px rgba(0,0,0,0.15); border-left: 2px dashed rgba(0,0,0,0.08);
+    border-right: 2px dashed rgba(0,0,0,0.08);
+  }
+  .pin {
+    width: 26px; height: 26px; border-radius: 50%;
+    box-shadow: 0 3px 5px rgba(0,0,0,0.35), inset -3px -3px 4px rgba(0,0,0,0.25), inset 3px 3px 5px rgba(255,255,255,0.4);
+  }
+
+  /* ── NEW: stamp ──────────────────────────────────────────────────────── */
+  .stamp-box {
+    border: 6px solid var(--stamp-color, var(--accent));
+    border-radius: 10px; padding: 10px 22px;
+    display: flex; align-items: center; justify-content: center;
+    background: transparent;
+  }
+  .stamp-text {
+    font-family: var(--sticker-font); font-weight: 700; letter-spacing: 3px;
+    color: var(--stamp-color, var(--accent)); white-space: nowrap; text-transform: uppercase;
+    opacity: 0.88; mix-blend-mode: multiply;
+  }
+
+  /* ── NEW: redact ─────────────────────────────────────────────────────── */
+  .redact-bar {
+    background: #14120f; border-radius: 2px;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.03);
+  }
+
+  /* ── NEW: meter ──────────────────────────────────────────────────────── */
+  .meter-wrap { font-family: var(--label-font); }
+  .meter-label {
+    font-size: 26px; color: var(--ink); text-transform: uppercase;
+    letter-spacing: 1.5px; margin-bottom: 6px; opacity: 0.85;
+  }
+  .meter-track {
+    height: 34px; background: var(--track-bg); border: 2px solid var(--ink);
+    border-radius: 4px; overflow: hidden; position: relative;
+  }
+  .meter-fill { height: 100%; width: 0%; background: var(--accent); }
+  .meter-value {
+    font-family: var(--sticker-font); font-size: 44px; color: var(--ink);
+    margin-top: 4px;
+  }
+
+  /* ── NEW: ledgerLine ─────────────────────────────────────────────────── */
+  .ledger-row {
+    font-family: var(--label-font); font-size: 30px; color: var(--ink);
+    display: flex; align-items: baseline; white-space: nowrap; overflow: hidden;
+  }
+  .ledger-label { flex: 0 0 auto; }
+  .ledger-leader { flex: 1 1 auto; border-bottom: 2px dotted rgba(0,0,0,0.35); margin: 0 8px; height: 1em; }
+  .ledger-value { flex: 0 0 auto; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="paper-base"></div>
+<div id="folder-sheet"></div>
+<svg id="paper-grain" width="100%" height="100%">
+  <filter id="grain-filter">
+    <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" stitchTiles="stitch" result="noise"/>
+    <feColorMatrix in="noise" type="matrix"
+      values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0.05 0"/>
+  </filter>
+  <rect width="100%" height="100%" filter="url(#grain-filter)"/>
+</svg>
+<div id="paper-vignette"></div>
+
+<div id="stage">
+  <div id="title"></div>
+  <div id="layer-root"></div>
+  <svg id="fx-layer" viewBox="0 0 1080 1920"></svg>
+</div>
+
+<script>
+(function () {
+  const DATA  = window.__APEX_DATA__ || {
+    title: 'CASE FILE PREVIEW',
+    commands: [
+      { id: 's1', type: 'sticker', text: 'EXHIBIT A', x: 540, y: 500, size: 80,
+        trigger: { atSeconds: 0 } },
+      { id: 'st1', type: 'stamp', text: 'OVER BUDGET', x: 540, y: 800, size: 56, rotate: -8,
+        trigger: { afterId: 's1', offset: 0.4 } },
+    ],
+  };
+
+  // ── Theme / fonts / extra CSS ─────────────────────────────────────────
+  const theme = Object.assign({
+    paper: '#e9e2ce', paperGrain: 0.5, ink: '#201d16',
+    accent: '#b3242f', accent2: '#c98a1c', shadow: 'rgba(10,8,4,0.4)',
+  }, DATA.theme || {});
+  const root = document.documentElement.style;
+  root.setProperty('--paper', theme.paper);
+  root.setProperty('--ink', theme.ink);
+  root.setProperty('--accent', theme.accent);
+  root.setProperty('--accent2', theme.accent2);
+  root.setProperty('--shadow', theme.shadow);
+  document.getElementById('paper-grain').style.opacity = String(theme.paperGrain);
+
+  // ── Canvas dimensions — configurable so this template works for both
+  // vertical shorts (default) and landscape long-form video. Pass
+  // data.canvas: { width, height } — e.g. { width: 1920, height: 1080 }
+  // for a standard landscape long-form upload. Everything else (default
+  // element x/y, the fx-layer SVG viewBox, the caption-safe zone) derives
+  // from this rather than being hardcoded to one orientation.
+  const CANVAS_W = (DATA.canvas && DATA.canvas.width)  || 1080;
+  const CANVAS_H = (DATA.canvas && DATA.canvas.height) || 1920;
+  root.setProperty('--canvas-w', CANVAS_W + 'px');
+  root.setProperty('--canvas-h', CANVAS_H + 'px');
+  document.getElementById('fx-layer').setAttribute('viewBox', `0 0 ${CANVAS_W} ${CANVAS_H}`);
+  const CENTER_X = CANVAS_W / 2, CENTER_Y = CANVAS_H / 2;
+
+  // ── Dark mode — data.theme.mode: 'dark' flips the paper/ink pair below
+  // AND toggles body.dark-mode, which corrects the handful of colors the
+  // light-mode CSS hardcoded (card backgrounds, ledger leader, meter
+  // track, redaction contrast) — see the body.dark-mode block in <style>.
+  if ((DATA.theme && DATA.theme.mode) === 'dark') {
+    document.body.classList.add('dark-mode');
+  }
+
+  const fonts = DATA.fonts || {};
+  if (fonts.googleFontsUrl) {
+    document.getElementById('gfonts-link').href = fonts.googleFontsUrl;
+  }
+  if (fonts.sticker) root.setProperty('--sticker-font', fonts.sticker);
+  if (fonts.label)   root.setProperty('--label-font', fonts.label);
+
+  if (DATA.extraCss) {
+    const s = document.createElement('style');
+    s.textContent = String(DATA.extraCss);
+    document.head.appendChild(s);
+  }
+
+  // FONT/ICON FALLBACK: if fonts.googleapis.com or code.iconify.design can't
+  // be reached, the <link>/<script> tags above simply fail to load — CSS
+  // font-family falls through to the system stack already declared, and
+  // <iconify-icon> elements just render empty at their given width/height
+  // (no thrown error, no blocked page load). Nothing here needs to branch
+  // on network availability explicitly.
+
+  const CAPTION_SAFE  = DATA.captionSafe !== false;
+  const CAPTION_LIMIT = DATA.captionSafeY !== undefined ? DATA.captionSafeY : Math.round(CANVAS_H * 0.854);
+  function clampY(y) { return CAPTION_SAFE ? Math.min(y, CAPTION_LIMIT - 40) : y; }
+
+  if (DATA.title) document.getElementById('title').textContent = DATA.title;
+
+  const layerRoot = document.getElementById('layer-root');
+  const fxLayer   = document.getElementById('fx-layer');
+  const stageEl   = document.getElementById('stage');
+
+  // ── Easing ───────────────────────────────────────────────────────────
+  function easeOutBack(p) { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2); }
+  function easeInOut(p) { return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; }
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const rand = (seed) => { const x = Math.sin(seed * 999.77) * 43758.5453; return x - Math.floor(x); };
+
+  // ── Small preset shape library (for 'draw' commands without hand-authored
+  // path data — coords are in a local -100..100 box, scaled/translated at
+  // render time by x/y/scale) ─────────────────────────────────────────────
+  const PRESETS = {
+    arrowRight:  [{ d: 'M -80 0 L 70 0 M 70 0 L 35 -30 M 70 0 L 35 30', strokeWidth: 10 }],
+    arrowDown:   [{ d: 'M 0 -80 L 0 70 M 0 70 L -30 35 M 0 70 L 30 35', strokeWidth: 10 }],
+    arrowCurveDownRight: [{ d: 'M -70 -60 C 20 -60, 60 -10, 55 60 M 55 60 L 25 40 M 55 60 L 70 28', strokeWidth: 10 }],
+    star:        [{ d: 'M 0 -90 L 21 -28 L 86 -28 L 33 8 L 53 70 L 0 32 L -53 70 L -33 8 L -86 -28 L -21 -28 Z', strokeWidth: 8 }],
+    check:       [{ d: 'M -60 5 L -18 45 L 65 -55', strokeWidth: 14, lineCap: 'round' }],
+    cross:       [{ d: 'M -55 -55 L 55 55 M 55 -55 L -55 55', strokeWidth: 14, lineCap: 'round' }],
+    scribbleCircle: [{ d: 'M 0 -70 C 55 -70, 80 -30, 78 5 C 76 45, 40 78, -5 76 C -55 74, -85 35, -80 -15 C -76 -55, -35 -78, 5 -72', strokeWidth: 9, lineCap: 'round' }],
+    underlineSquiggle: [{ d: 'M -90 0 Q -70 -18, -45 0 T 0 0 T 45 0 T 90 0', strokeWidth: 9, lineCap: 'round' }],
+    heart:       [{ d: 'M 0 60 C -70 10, -70 -55, -20 -70 C 5 -78, 0 -45, 0 -35 C 0 -45, -5 -78, 20 -70 C 70 -55, 70 10, 0 60 Z', strokeWidth: 8 }],
+    burst:       [{ d: 'M 0 -85 L 0 -50 M 60 -60 L 38 -33 M 85 0 L 50 0 M 60 60 L 38 33 M 0 85 L 0 50 M -60 60 L -38 33 M -85 0 L -50 0 M -60 -60 L -38 -33', strokeWidth: 11, lineCap: 'round' }],
+  };
+
+  // ── Element registry ────────────────────────────────────────────────
+  // id -> { kind, wrap (DOM), x, y, rotate, scale, state, animStart, animDur, ... }
+  const els = {};
+
+  function baseWrap(cmd, extraClass) {
+    const wrap = document.createElement('div');
+    wrap.className = 'el' + (extraClass ? ' ' + extraClass : '');
+    layerRoot.appendChild(wrap);
+    return wrap;
+  }
+
+  // -- sticker ------------------------------------------------------------
+  function renderSticker(cmd) {
+    const wrap = baseWrap(cmd);
+    const t = document.createElement('div');
+    t.className = 'sticker-text';
+    t.textContent = cmd.text || '';
+    t.style.fontSize = (cmd.size || 64) + 'px';
+    t.style.color = cmd.color || theme.ink;
+    t.style.setProperty('--sticker-stroke', cmd.stroke || cmd.bg || '#ffffff');
+    if (cmd.fontFamily) t.style.fontFamily = cmd.fontFamily;
+    if (cmd.fontWeight) t.style.fontWeight = cmd.fontWeight;
+    if (cmd.letterSpacing) t.style.letterSpacing = cmd.letterSpacing;
+    wrap.appendChild(t);
+    return wrap;
+  }
+
+  // -- label (handwritten annotation, no die-cut backing) ------------------
+  function renderLabel(cmd) {
+    const wrap = baseWrap(cmd);
+    const t = document.createElement('div');
+    t.className = 'label-text';
+    t.textContent = cmd.text || '';
+    t.style.fontSize = (cmd.size || 40) + 'px';
+    t.style.color = cmd.color || theme.ink;
+    if (cmd.fontFamily) t.style.fontFamily = cmd.fontFamily;
+    if (cmd.fontStyle) t.style.fontStyle = cmd.fontStyle;
+    wrap.appendChild(t);
+    return wrap;
+  }
+
+  // -- icon (Iconify — any of 200+ bundled icon/illustration sets) --------
+  function renderIcon(cmd) {
+    const size = cmd.size || 140;
+    const wrap = baseWrap(cmd, 'icon-wrap' + (cmd.bg && cmd.bg !== 'none' ? ' bg-' + cmd.bg : ''));
+    wrap.style.width = size + 'px'; wrap.style.height = size + 'px';
+    const pad = cmd.bg && cmd.bg !== 'none' ? 0.66 : 1;
+    const ic = document.createElement('iconify-icon');
+    ic.setAttribute('icon', cmd.icon || 'mdi:help-circle');
+    ic.style.fontSize = Math.round(size * pad) + 'px';
+    ic.style.color = cmd.color || theme.ink;
+    wrap.appendChild(ic);
+    return wrap;
+  }
+
+  // -- draw (custom / preset vector path, traces itself in) ----------------
+  function renderDraw(cmd) {
+    const scale = cmd.scale || 1;
+    const box = 240 * scale;
+    const wrap = baseWrap(cmd);
+    wrap.style.width = box + 'px'; wrap.style.height = box + 'px';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '-120 -120 240 240');
+    svg.setAttribute('width', box); svg.setAttribute('height', box);
+    wrap.appendChild(svg);
+
+    const specs = (cmd.paths && cmd.paths.length ? cmd.paths : PRESETS[cmd.preset] || PRESETS.scribbleCircle);
+    const pathEls = specs.map((spec) => {
+      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('d', spec.d);
+      p.setAttribute('fill', 'none');
+      p.setAttribute('stroke', spec.stroke || cmd.color || theme.accent);
+      p.setAttribute('stroke-width', spec.strokeWidth || 8);
+      p.setAttribute('stroke-linecap', spec.lineCap || 'round');
+      p.setAttribute('stroke-linejoin', 'round');
+      svg.appendChild(p);
+      let len = 1;
+      try { len = p.getTotalLength() || 1; } catch (e) { /* degenerate path */ }
+      p.style.strokeDasharray = String(len);
+      p.style.strokeDashoffset = String(len);
+      return { el: p, len, fill: spec.fill || (cmd.fillAfter ? (spec.stroke || cmd.color || theme.accent) : 'none') };
+    });
+    return { wrap, pathEls };
+  }
+
+  // -- photo (cutout image/gif/video, sticker border, optional ken burns) --
+  function detectMediaType(cmd) {
+    if (cmd.mediaType) return cmd.mediaType;
+    const src = cmd.src || '';
+    if (src.startsWith('data:video/') || /\.mp4(\?|$)/i.test(src)) return 'video';
+    if (src.startsWith('data:image/gif') || /\.gif(\?|$)/i.test(src)) return 'gif';
+    return 'image';
+  }
+
+  function renderPhoto(cmd) {
+    const w = cmd.width || 400, h = cmd.height || 400;
+    const wrap = baseWrap(cmd);
+    wrap.style.width = w + 'px'; wrap.style.height = h + 'px';
+    const frame = document.createElement('div');
+    frame.className = 'photo-frame';
+    frame.style.width = '100%'; frame.style.height = '100%';
+    const mediaH = cmd.caption ? 'calc(100% - 60px)' : 'calc(100% - 30px)';
+
+    const mediaBox = document.createElement('div');
+    mediaBox.className = 'photo-media-box';
+    mediaBox.style.height = mediaH;
+
+    const mtype = detectMediaType(cmd);
+    let mediaEl;
+    if (mtype === 'video') {
+      mediaEl = document.createElement('video');
+      mediaEl.src = cmd.src || '';
+      mediaEl.autoplay = true; mediaEl.loop = true; mediaEl.muted = true; mediaEl.playsInline = true;
+    } else {
+      mediaEl = document.createElement('img');
+      mediaEl.src = cmd.src || '';
+    }
+    mediaBox.appendChild(mediaEl);
+    frame.appendChild(mediaBox);
+
+    if (cmd.caption) {
+      const cap = document.createElement('div');
+      cap.className = 'photo-caption';
+      cap.textContent = cmd.caption;
+      frame.appendChild(cap);
+    }
+
+    const pinStyle = cmd.pinStyle || 'tape';
+    if (pinStyle === 'pins') {
+      const p1 = document.createElement('div'); p1.className = 'photo-corner-pin'; p1.style.left = '14px';
+      const p2 = document.createElement('div'); p2.className = 'photo-corner-pin'; p2.style.right = '14px';
+      frame.appendChild(p1); frame.appendChild(p2);
+    }
+
+    wrap.appendChild(frame);
+    return { wrap, mediaEl, kenBurns: cmd.kenBurns, kenAmt: cmd.kenBurnsAmount !== undefined ? cmd.kenBurnsAmount : 0.16,
+             kenDur: cmd.kenBurnsDur || cmd.duration || 3 };
+  }
+
+  // -- tape / pin (decorative accents) --------------------------------------
+  function renderTapeOrPin(cmd) {
+    const wrap = baseWrap(cmd);
+    const el = document.createElement('div');
+    el.className = cmd.type;
+    if (cmd.type === 'pin') el.style.background = cmd.color || theme.accent;
+    else el.style.background = cmd.color ? cmd.color : 'rgba(255,240,150,0.55)';
+    wrap.appendChild(el);
+    return wrap;
+  }
+
+  // -- NEW: stamp (rubber-stamp text, slams down onto the page) ------------
+  function renderStamp(cmd) {
+    const wrap = baseWrap(cmd);
+    const box = document.createElement('div');
+    box.className = 'stamp-box';
+    box.style.setProperty('--stamp-color', cmd.color || theme.accent);
+    const t = document.createElement('div');
+    t.className = 'stamp-text';
+    t.textContent = cmd.text || 'STAMPED';
+    t.style.fontSize = (cmd.size || 58) + 'px';
+    box.appendChild(t);
+    wrap.appendChild(box);
+    return wrap;
+  }
+
+  // -- NEW: redact (black bar wipes across a region or an existing element) -
+  function renderRedact(cmd) {
+    let x = cmd.x, y = cmd.y, w = cmd.width || 300, h = cmd.height || 44;
+    if (cmd.target && els[cmd.target]) {
+      const b = targetBBox(cmd.target);
+      x = b.x; y = b.y; w = w || b.w; h = h || b.h * 0.5;
+    }
+    const wrap = baseWrap(cmd);
+    wrap.style.width = w + 'px'; wrap.style.height = h + 'px';
+    const bar = document.createElement('div');
+    bar.className = 'redact-bar';
+    bar.style.width = '100%'; bar.style.height = '100%';
+    wrap.appendChild(bar);
+    return { wrap, bar, resolvedX: x, resolvedY: y };
+  }
+
+  // -- NEW: meter (horizontal % fill bar with label + big number) ----------
+  function renderMeter(cmd) {
+    const w = cmd.width || 620;
+    const wrap = baseWrap(cmd);
+    wrap.style.width = w + 'px';
+    const box = document.createElement('div');
+    box.className = 'meter-wrap';
+    const lbl = document.createElement('div');
+    lbl.className = 'meter-label';
+    lbl.textContent = cmd.label || '';
+    const track = document.createElement('div');
+    track.className = 'meter-track';
+    const fill = document.createElement('div');
+    fill.className = 'meter-fill';
+    fill.style.background = cmd.color || theme.accent;
+    track.appendChild(fill);
+    box.appendChild(lbl); box.appendChild(track);
+    let valueEl = null;
+    if (cmd.showValue !== false) {
+      valueEl = document.createElement('div');
+      valueEl.className = 'meter-value';
+      valueEl.textContent = '0%';
+      box.appendChild(valueEl);
+    }
+    wrap.appendChild(box);
+    return { wrap, fill, valueEl, targetValue: cmd.value || 0 };
+  }
+
+  // -- NEW: ledgerLine (typewriter label ... dotted leader ... value) ------
+  function renderLedgerLine(cmd) {
+    const w = cmd.width || 700;
+    const wrap = baseWrap(cmd);
+    wrap.style.width = w + 'px';
+    const row = document.createElement('div');
+    row.className = 'ledger-row';
+    row.style.fontSize = (cmd.size || 30) + 'px';
+    const lbl = document.createElement('span');
+    lbl.className = 'ledger-label';
+    const leader = document.createElement('span');
+    leader.className = 'ledger-leader';
+    const val = document.createElement('span');
+    val.className = 'ledger-value';
+    row.appendChild(lbl); row.appendChild(leader); row.appendChild(val);
+    wrap.appendChild(row);
+    return { wrap, lbl, val, leader, fullLabel: cmd.label || '', fullValue: cmd.value || '' };
+  }
+
+  function resolveXY(cmd) {
+    if (cmd.target && els[cmd.target]) {
+      const t = els[cmd.target];
+      return { x: t.x, y: (t.topY !== undefined ? t.topY : t.y - 40) };
+    }
+    return { x: cmd.x || CENTER_X, y: cmd.y !== undefined ? cmd.y : CENTER_Y };
+  }
+
+  function makeEl(cmd) {
+    let wrap, extra = null;
+    switch (cmd.type) {
+      case 'sticker': wrap = renderSticker(cmd); break;
+      case 'label':   wrap = renderLabel(cmd); break;
+      case 'icon':    wrap = renderIcon(cmd); break;
+      case 'photo': { const p = renderPhoto(cmd); wrap = p.wrap; extra = p; break; }
+      case 'tape': case 'pin': {
+        const pos = resolveXY(cmd);
+        cmd = Object.assign({}, cmd, pos);
+        wrap = renderTapeOrPin(cmd);
+        break;
+      }
+      case 'draw': {
+        const d = renderDraw(cmd); wrap = d.wrap; extra = d.pathEls; break;
+      }
+      case 'stamp': wrap = renderStamp(cmd); break;
+      case 'redact': {
+        const r = renderRedact(cmd); wrap = r.wrap; extra = r;
+        if (r.resolvedX !== undefined) cmd = Object.assign({}, cmd, { x: r.resolvedX, y: r.resolvedY });
+        break;
+      }
+      case 'meter': { const m = renderMeter(cmd); wrap = m.wrap; extra = m; break; }
+      case 'ledgerLine': { const l = renderLedgerLine(cmd); wrap = l.wrap; extra = l; break; }
+      default: wrap = baseWrap(cmd);
+    }
+    const x = cmd.x !== undefined ? cmd.x : CENTER_X;
+    const y = clampY(cmd.y !== undefined ? cmd.y : CENTER_Y);
+    const NO_TILT = { meter: 1, ledgerLine: 1, redact: 1 };
+    const rot = cmd.rotate !== undefined ? cmd.rotate : (NO_TILT[cmd.type] ? 0 : (rand(commands.indexOf(cmd) + 1) * 8 - 4));
+    wrap.style.left = x + 'px';
+    wrap.style.top  = y + 'px';
+    const rec = {
+      kind: cmd.type,
+      wrap,
+      pathEls: cmd.type === 'draw' ? extra : null,
+      mediaEl: cmd.type === 'photo' ? extra.mediaEl : null,
+      kenBurns: cmd.type === 'photo' ? extra.kenBurns : null,
+      kenAmt:   cmd.type === 'photo' ? extra.kenAmt   : 0,
+      kenDur:   cmd.type === 'photo' ? extra.kenDur   : 0,
+      redactBar: cmd.type === 'redact' ? extra.bar : null,
+      meterFill: cmd.type === 'meter' ? extra.fill : null,
+      meterValueEl: cmd.type === 'meter' ? extra.valueEl : null,
+      meterTarget: cmd.type === 'meter' ? extra.targetValue : 0,
+      ledgerLbl: cmd.type === 'ledgerLine' ? extra.lbl : null,
+      ledgerVal: cmd.type === 'ledgerLine' ? extra.val : null,
+      ledgerFullLabel: cmd.type === 'ledgerLine' ? extra.fullLabel : '',
+      ledgerFullValue: cmd.type === 'ledgerLine' ? extra.fullValue : '',
+      ledgerTypeDur: cmd.typeDur || 0.8,
+      x, y, topY: y - (cmd.size ? cmd.size * 0.7 : (cmd.height ? cmd.height * 0.5 : 60)),
+      rotate: rot, scale: 1,
+      state: 'entering', animStart: null, animDur: cmd.duration || 0.5,
+      fromX: x, fromY: y, toX: x, toY: y,
+      fadeTarget: undefined,
+      cmd,
+    };
+    els[cmd.id] = rec;
+    applyTransform(rec, 0.001, 0);
+    return rec;
+  }
+
+  function applyKenBurns(rec, t) {
+    const p = clamp01((t - rec.animStart) / rec.kenDur);
+    const amt = rec.kenAmt;
+    let scale = 1, tx = 0, ty = 0;
+    switch (rec.kenBurns) {
+      case 'zoom-in':   scale = 1 + amt * p; break;
+      case 'zoom-out':  scale = 1 + amt * (1 - p); break;
+      case 'pan-left':  scale = 1 + amt; tx = amt * 50 * (1 - p) - amt * 25; break;
+      case 'pan-right': scale = 1 + amt; tx = -amt * 50 * (1 - p) + amt * 25; break;
+      case 'pan-up':    scale = 1 + amt; ty = amt * 50 * (1 - p) - amt * 25; break;
+      case 'pan-down':  scale = 1 + amt; ty = -amt * 50 * (1 - p) + amt * 25; break;
+      default: return;
+    }
+    rec.mediaEl.style.transform = `translate(${tx}%, ${ty}%) scale(${scale})`;
+  }
+
+  function applyTransform(rec, scale, opacity) {
+    rec.wrap.style.transform = `translate(-50%,-50%) rotate(${rec.rotate}deg) scale(${scale})`;
+    rec.wrap.style.opacity = String(opacity);
+  }
+
+  // ── Trigger engine (identical contract to math-latex-explainer.html) ──
+  const commands    = Array.isArray(DATA.commands) ? DATA.commands.slice() : [];
+  const wordCounts  = {};
+  const firedAt     = {};
+  const firedFlag   = new Set();
+  let lastWordStart = null;
+
+  function normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+  function triggerReady(cmd, t) {
+    const trg = cmd.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText);
+      const occ  = trg.occurrence || 1;
+      return wordCounts[want] === occ && cmd._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    if (trg.afterId !== undefined) {
+      const base = firedAt[trg.afterId];
+      return base !== undefined && t >= base + (trg.offset || 0);
+    }
+    return false;
+  }
+
+  function fire(cmd, t, tag) {
+    const key = cmd.id + '::' + commands.indexOf(cmd);
+    if (firedFlag.has(key)) return;
+    firedFlag.add(key);
+    if (cmd.id) firedAt[cmd.id] = t;
+    if (tag === 'fallback') console.log('[DossierAudit] fallback-fired:', cmd.id || cmd.type, 'at t=' + t.toFixed(2));
+    runAction(cmd, t);
+  }
+
+  // ── Annotation fx (arrow / circle / underline / highlightSwipe) ────────
+  const fxState = [];
+  function targetBBox(id) {
+    const rec = els[id]; if (!rec) return { x: CENTER_X, y: CENTER_Y, w: 200, h: 100 };
+    const r = rec.wrap.getBoundingClientRect();
+    return { x: rec.x, y: rec.y, w: r.width || 200, h: r.height || 100 };
+  }
+
+  function runAction(cmd, t) {
+    switch (cmd.type) {
+      case 'sticker': case 'label': case 'icon': case 'photo': case 'tape': case 'pin': case 'draw':
+      case 'stamp': case 'redact': case 'meter': case 'ledgerLine': {
+        const rec = makeEl(cmd);
+        rec.animStart = t; rec.animDur = cmd.duration || (cmd.type === 'draw' ? (cmd.drawDur || 0.9) : 0.5);
+        break;
+      }
+      case 'replace': {
+        const rec = els[cmd.target]; if (!rec) return;
+        if (rec.kind === 'sticker' || rec.kind === 'label') {
+          const t2 = rec.wrap.querySelector('.sticker-text, .label-text');
+          if (t2 && cmd.text !== undefined) t2.textContent = cmd.text;
+        } else if (rec.kind === 'icon' && cmd.icon !== undefined) {
+          const ic = rec.wrap.querySelector('iconify-icon');
+          if (ic) ic.setAttribute('icon', cmd.icon);
+        }
+        rec.state = 'entering'; rec.animStart = t; rec.animDur = cmd.duration || 0.3;
+        break;
+      }
+      case 'moveTo': {
+        const rec = els[cmd.target]; if (!rec) return;
+        rec.fromX = rec.x; rec.fromY = rec.y;
+        rec.toX = cmd.x; rec.toY = clampY(cmd.y);
+        rec.state = 'moving'; rec.animStart = t; rec.animDur = cmd.duration || 0.5;
+        break;
+      }
+      case 'erase': {
+        const rec = els[cmd.target]; if (!rec) return;
+        rec.state = 'erasing'; rec.animStart = t; rec.animDur = cmd.duration || 0.35;
+        break;
+      }
+      case 'fadeGroup': {
+        (cmd.targets || []).forEach((id) => {
+          const rec = els[id]; if (!rec) return;
+          rec.fadeTarget = cmd.opacity !== undefined ? cmd.opacity : 0.28;
+          rec.fadeStart = t; rec.fadeDur = cmd.duration || 0.4;
+          rec.fadeFrom = parseFloat(rec.wrap.style.opacity || '1');
+        });
+        break;
+      }
+      case 'panZoom': {
+        panState.fromScale = panState.scale; panState.fromX = panState.x; panState.fromY = panState.y;
+        panState.toScale = cmd.toScale !== undefined ? cmd.toScale : panState.scale;
+        panState.toX = cmd.toX !== undefined ? cmd.toX : panState.x;
+        panState.toY = cmd.toY !== undefined ? cmd.toY : panState.y;
+        panState.start = t; panState.dur = cmd.duration || 1.2; panState.animating = true;
+        break;
+      }
+      case 'arrow': {
+        let x1 = cmd.x1, y1 = cmd.y1, x2 = cmd.x2, y2 = cmd.y2;
+        if (cmd.target && els[cmd.target]) {
+          const b = targetBBox(cmd.target);
+          x2 = b.x; y2 = b.y - b.h / 2 - 12;
+          if (x1 === undefined) x1 = b.x + 220;
+          if (y1 === undefined) y1 = b.y - b.h / 2 - 140;
+        }
+        fxState.push({ kind: 'arrow', x1, y1, x2, y2, curve: cmd.curve !== undefined ? cmd.curve : 60,
+          start: t, dur: cmd.duration || 0.6, color: cmd.color || theme.accent });
+        break;
+      }
+      case 'circle': {
+        fxState.push({ kind: 'circle', target: cmd.target, start: t, dur: cmd.duration || 0.6, color: cmd.color || theme.accent });
+        break;
+      }
+      case 'string': {
+        fxState.push({ kind: 'string', from: cmd.from || { x: 300, y: 700 }, to: cmd.to || { x: 780, y: 700 },
+          color: cmd.color || '#c0392b', sag: cmd.sag !== undefined ? cmd.sag : 36,
+          pinEnds: cmd.pinEnds !== false, start: t, dur: cmd.duration || 0.7 });
+        break;
+      }
+      case 'underline': {
+        fxState.push({ kind: 'underline', target: cmd.target, start: t, dur: cmd.duration || 0.5, color: cmd.color || theme.accent });
+        break;
+      }
+      case 'highlightSwipe': {
+        fxState.push({ kind: 'highlightSwipe', target: cmd.target, start: t, dur: cmd.duration || 0.5, color: cmd.color || theme.accent2, hold: cmd.holdSec !== undefined ? cmd.holdSec : 999 });
+        break;
+      }
+      case 'clearAll': {
+        Object.keys(els).forEach((id) => {
+          const rec = els[id];
+          rec.state = 'erasing'; rec.animStart = t; rec.animDur = cmd.duration || 0.3;
+        });
+        break;
+      }
+    }
+  }
+
+  const panState = { scale: 1, x: 0, y: 0, fromScale: 1, fromX: 0, fromY: 0, toScale: 1, toX: 0, toY: 0, start: 0, dur: 1, animating: false };
+
+  // ── Per-frame updates ────────────────────────────────────────────────
+  function updateElements(t) {
+    Object.values(els).forEach((rec) => {
+      if (rec.state === 'moving') {
+        const p = clamp01((t - rec.animStart) / rec.animDur); const e = easeInOut(p);
+        rec.x = rec.fromX + (rec.toX - rec.fromX) * e;
+        rec.y = rec.fromY + (rec.toY - rec.fromY) * e;
+        rec.wrap.style.left = rec.x + 'px'; rec.wrap.style.top = rec.y + 'px';
+        applyTransform(rec, 1, 1);
+        if (p >= 1) { rec.state = 'idle'; rec.x = rec.toX; rec.y = rec.toY; }
+      } else if (rec.state === 'entering') {
+        if (rec.kind === 'draw' && rec.pathEls) {
+          const p = clamp01((t - rec.animStart) / rec.animDur);
+          applyTransform(rec, 1, 1);
+          rec.pathEls.forEach((pe, i) => {
+            const stagger = rec.pathEls.length > 1 ? i / rec.pathEls.length * 0.3 : 0;
+            const pp = clamp01((p - stagger) / (1 - stagger));
+            pe.el.style.strokeDashoffset = String(pe.len * (1 - easeInOut(pp)));
+            if (pp >= 1 && pe.fill !== 'none') pe.el.setAttribute('fill', pe.fill);
+          });
+          if (p >= 1) rec.state = 'idle';
+        } else if (rec.kind === 'redact' && rec.redactBar) {
+          // Wipes left-to-right instead of bounce-scaling — reads as a
+          // redaction marker being drawn across the line, not a sticker.
+          const p = clamp01((t - rec.animStart) / rec.animDur);
+          applyTransform(rec, 1, 1);
+          rec.redactBar.style.width = (easeInOut(p) * 100) + '%';
+          if (p >= 1) rec.state = 'idle';
+        } else if (rec.kind === 'meter') {
+          const p = clamp01((t - rec.animStart) / rec.animDur);
+          applyTransform(rec, 1, clamp01(p * 2));
+          const fillP = clamp01((t - rec.animStart) / (rec.cmd.duration || 1.2));
+          const eased = easeInOut(fillP);
+          if (rec.meterFill) rec.meterFill.style.width = (eased * rec.meterTarget) + '%';
+          if (rec.meterValueEl) rec.meterValueEl.textContent = Math.round(eased * rec.meterTarget) + '%';
+          if (p >= 1 && fillP >= 1) rec.state = 'idle';
+        } else if (rec.kind === 'ledgerLine') {
+          applyTransform(rec, 1, 1);
+          const dur = rec.ledgerTypeDur;
+          const totalChars = rec.ledgerFullLabel.length + rec.ledgerFullValue.length;
+          const p = clamp01((t - rec.animStart) / dur);
+          const charsShown = Math.floor(p * totalChars);
+          if (charsShown <= rec.ledgerFullLabel.length) {
+            rec.ledgerLbl.textContent = rec.ledgerFullLabel.slice(0, charsShown);
+            rec.ledgerVal.textContent = '';
+          } else {
+            rec.ledgerLbl.textContent = rec.ledgerFullLabel;
+            rec.ledgerVal.textContent = rec.ledgerFullValue.slice(0, charsShown - rec.ledgerFullLabel.length);
+          }
+          if (p >= 1) rec.state = 'idle';
+        } else {
+          const p = clamp01((t - rec.animStart) / rec.animDur);
+          const scale = Math.max(0, easeOutBack(p));
+          applyTransform(rec, scale, clamp01(p * 1.4));
+          if (p >= 1) rec.state = 'idle';
+        }
+      } else if (rec.state === 'idle' && rec.kind === 'photo' && rec.kenBurns && rec.mediaEl) {
+        // Ken Burns continues past the entrance animation, independent of
+        // the wrap's own bounce transform (applied to the inner media
+        // element inside its overflow:hidden box).
+        applyKenBurns(rec, t);
+      } else if (rec.state === 'erasing') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        applyTransform(rec, 1 - p * 0.4, 1 - p);
+        if (p >= 1) { rec.wrap.style.display = 'none'; rec.state = 'gone'; }
+      }
+      if (rec.fadeTarget !== undefined) {
+        const p = clamp01((t - rec.fadeStart) / rec.fadeDur);
+        const op = rec.fadeFrom + (rec.fadeTarget - rec.fadeFrom) * easeInOut(p);
+        if (rec.state !== 'entering' && rec.state !== 'erasing') rec.wrap.style.opacity = String(op);
+      }
+    });
+
+    // camera pan/zoom
+    if (panState.animating) {
+      const p = clamp01((t - panState.start) / panState.dur); const e = easeInOut(p);
+      panState.scale = panState.fromScale + (panState.toScale - panState.fromScale) * e;
+      panState.x = panState.fromX + (panState.toX - panState.fromX) * e;
+      panState.y = panState.fromY + (panState.toY - panState.fromY) * e;
+      stageEl.style.transform = `translate(${panState.x}px, ${panState.y}px) scale(${panState.scale})`;
+      if (p >= 1) panState.animating = false;
+    }
+  }
+
+  function drawArrowPath(fx, p) {
+    const midx = (fx.x1 + fx.x2) / 2 - (fx.y2 - fx.y1) * (fx.curve / 200);
+    const midy = (fx.y1 + fx.y2) / 2 + (fx.x2 - fx.x1) * (fx.curve / 200);
+    return `M ${fx.x1} ${fx.y1} Q ${midx} ${midy} ${fx.x1 + (fx.x2 - fx.x1) * p} ${fx.y1 + (fx.y2 - fx.y1) * p}`;
+  }
+
+  function resolvePoint(spec) {
+    if (spec.target) { const b = targetBBox(spec.target); return { x: b.x, y: b.y }; }
+    return { x: spec.x !== undefined ? spec.x : CENTER_X, y: spec.y !== undefined ? spec.y : CENTER_Y };
+  }
+
+  function updateFx(t) {
+    fxLayer.innerHTML = '';
+    fxState.forEach((fx) => {
+      const p = clamp01((t - fx.start) / fx.dur);
+      if (p <= 0) return;
+      if (fx.kind === 'arrow') {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', drawArrowPath(fx, easeInOut(p)));
+        path.setAttribute('fill', 'none'); path.setAttribute('stroke', fx.color);
+        path.setAttribute('stroke-width', 9); path.setAttribute('stroke-linecap', 'round');
+        fxLayer.appendChild(path);
+        if (p > 0.85) {
+          const ang = Math.atan2(fx.y2 - fx.y1, fx.x2 - fx.x1);
+          const head = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          const hp = 18, hs = 0.5;
+          const hx1 = fx.x2 - hp * Math.cos(ang - hs), hy1 = fx.y2 - hp * Math.sin(ang - hs);
+          const hx2 = fx.x2 - hp * Math.cos(ang + hs), hy2 = fx.y2 - hp * Math.sin(ang + hs);
+          head.setAttribute('d', `M ${hx1} ${hy1} L ${fx.x2} ${fx.y2} L ${hx2} ${hy2}`);
+          head.setAttribute('fill', 'none'); head.setAttribute('stroke', fx.color);
+          head.setAttribute('stroke-width', 9); head.setAttribute('stroke-linecap', 'round');
+          head.setAttribute('stroke-linejoin', 'round');
+          fxLayer.appendChild(head);
+        }
+      } else if (fx.kind === 'circle') {
+        const b = targetBBox(fx.target); const rx = b.w * 0.65, ry = b.h * 0.8;
+        const c = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+        c.setAttribute('cx', b.x); c.setAttribute('cy', b.y);
+        c.setAttribute('rx', rx); c.setAttribute('ry', ry);
+        c.setAttribute('fill', 'none'); c.setAttribute('stroke', fx.color);
+        c.setAttribute('stroke-width', 7); c.setAttribute('stroke-linecap', 'round');
+        const circ = 2 * Math.PI * Math.max(rx, ry) * 1.15;
+        c.setAttribute('stroke-dasharray', circ);
+        c.setAttribute('stroke-dashoffset', circ * (1 - easeInOut(p)));
+        fxLayer.appendChild(c);
+      } else if (fx.kind === 'underline') {
+        const b = targetBBox(fx.target);
+        const x1 = b.x - b.w * 0.55, x2 = b.x + b.w * 0.55, y = b.y + b.h * 0.55;
+        const l = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        l.setAttribute('d', `M ${x1} ${y} Q ${(x1+x2)/2} ${y+14} ${x1 + (x2 - x1) * easeInOut(p)} ${y + Math.sin(p*3.14)*6}`);
+        l.setAttribute('fill', 'none'); l.setAttribute('stroke', fx.color);
+        l.setAttribute('stroke-width', 10); l.setAttribute('stroke-linecap', 'round');
+        fxLayer.appendChild(l);
+      } else if (fx.kind === 'string') {
+        const a = resolvePoint(fx.from), b = resolvePoint(fx.to);
+        const ep = easeInOut(p);
+        const curX = a.x + (b.x - a.x) * ep, curY = a.y + (b.y - a.y) * ep;
+        const midx = (a.x + curX) / 2, midy = (a.y + curY) / 2 + fx.sag * Math.min(1, p * 1.6);
+        const str = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        str.setAttribute('d', `M ${a.x} ${a.y} Q ${midx} ${midy} ${curX} ${curY}`);
+        str.setAttribute('fill', 'none'); str.setAttribute('stroke', fx.color);
+        str.setAttribute('stroke-width', 4.5); str.setAttribute('stroke-linecap', 'round');
+        fxLayer.appendChild(str);
+        if (fx.pinEnds) {
+          const pinA = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          pinA.setAttribute('cx', a.x); pinA.setAttribute('cy', a.y); pinA.setAttribute('r', 9);
+          pinA.setAttribute('fill', fx.color); pinA.setAttribute('stroke', '#7a1f1f'); pinA.setAttribute('stroke-width', 1.5);
+          fxLayer.appendChild(pinA);
+          if (p > 0.92) {
+            const pinB = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            pinB.setAttribute('cx', b.x); pinB.setAttribute('cy', b.y); pinB.setAttribute('r', 9);
+            pinB.setAttribute('fill', fx.color); pinB.setAttribute('stroke', '#7a1f1f'); pinB.setAttribute('stroke-width', 1.5);
+            fxLayer.appendChild(pinB);
+          }
+        }
+      } else if (fx.kind === 'highlightSwipe') {
+        const b = targetBBox(fx.target);
+        const w = b.w * 1.15 * easeInOut(p);
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rect.setAttribute('x', b.x - b.w * 0.575); rect.setAttribute('y', b.y - b.h * 0.42);
+        rect.setAttribute('width', w); rect.setAttribute('height', b.h * 0.85);
+        rect.setAttribute('fill', fx.color); rect.setAttribute('opacity', 0.45);
+        rect.setAttribute('rx', 6);
+        fxLayer.appendChild(rect);
+      }
+    });
+  }
+
+  // ── Main frame handler ───────────────────────────────────────────────
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm] || 0) + 1;
+      commands.forEach((cmd) => { if (cmd.trigger && cmd.trigger.wordText !== undefined) cmd._wordArmed = true; });
+    }
+
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (firedFlag.has(key)) return;
+      if (triggerReady(cmd, t)) fire(cmd, t);
+    });
+
+    updateElements(t);
+    updateFx(t);
+  });
+
+  // Fallback safety net — anything unfired by (sceneDuration - 0.15) fires anyway.
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null) return;
+    if (t < sceneDur - 0.15) return;
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (!firedFlag.has(key)) fire(cmd, t, 'fallback');
+    });
+  });
+
+  // Signal ready AFTER the apexframe listeners above are attached.
+  document.body.setAttribute('data-ready', '1');
+})();
+</script>
+</body>
+</html>

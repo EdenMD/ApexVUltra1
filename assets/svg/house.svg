@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <!-- walls -->
+  <rect x="30" y="90" width="140" height="100" fill="#e8d8b8" stroke="#5b3a22" stroke-width="3" />
+  <!-- roof -->
+  <path d="M16 92 L100 20 L184 92 Z" fill="#b33b3b" stroke="#5b3a22" stroke-width="3" />
+  <!-- door -->
+  <rect x="90" y="140" width="28" height="50" fill="#5b3a22" />
+  <!-- window -->
+  <rect x="50" y="115" width="36" height="36" fill="#cfeeff" stroke="#5b3a22" stroke-width="3" />
+  <path d="M68 115 L68 151 M50 133 L86 133" stroke="#5b3a22" stroke-width="2" fill="none" />
+</svg>

@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/code-block.html — syntax-highlighted code snippet card, in a
+  fake editor-window frame (traffic-light dots, filename tab, line numbers).
+  Driven entirely by window.__APEX_DATA__.
+
+  BLIND SPOT THIS COVERS: the engine has no code/syntax layer at all.
+  Rendering monospaced, per-token-colored code with correct alignment on
+  canvas would mean hand-tokenizing and manually positioning every colored
+  span — genuinely painful. A real <pre>/<code> block gets monospace
+  alignment, line wrapping, and font rendering for free; token coloring
+  here is done with simple regex passes (no full parser/highlighter
+  dependency), covering common punctuation/keyword/string/comment/number
+  patterns well enough for short clips shown on screen for a few seconds.
+
+  Expected shape:
+    window.__APEX_DATA__ = {
+      filename: 'engine-ci.js',
+      language: 'javascript',                 // label only, purely cosmetic
+      lines: [
+        'async function generateAIImages(scenes, workDir) {',
+        '  const aiDir = path.join(workDir, "ai-images");',
+        '  // ...',
+        '}',
+      ],
+      highlightLines: [2],                    // optional — 0-indexed lines to accent
+    }
+
+  This is an ApexCasing file — see documentations/ApexCasing.md. Reusable
+  across any config needing a code snippet; only `data` changes. Tag `src`
+  with `?tag=` if reused with different data at the same duration/fps.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    html, body { margin: 0; padding: 0; width: 1080px; height: 1920px; background: #0a0a0f; overflow: hidden; }
+    .stage {
+        position: relative; width: 100%; height: 100%;
+        font-family: 'Arial', sans-serif;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        background: radial-gradient(circle at 50% 0%, rgba(80,120,255,0.10), transparent 45%);
+    }
+
+    .window {
+        width: 940px; border-radius: 18px; overflow: hidden;
+        background: #12121a; border: 1px solid rgba(255,255,255,0.08);
+        box-shadow: 0 40px 100px rgba(0,0,0,0.55);
+        opacity: 0; transform: scale(0.96); animation: winIn 0.5s ease forwards;
+    }
+
+    .titlebar {
+        display: flex; align-items: center; gap: 22px;
+        padding: 22px 26px; background: #181822;
+        border-bottom: 1px solid rgba(255,255,255,0.06);
+    }
+    .dots { display: flex; gap: 12px; }
+    .dot { width: 18px; height: 18px; border-radius: 50%; }
+    .dot.red    { background: #ff5f57; }
+    .dot.yellow { background: #febc2e; }
+    .dot.green  { background: #28c840; }
+    .filename { font-size: 26px; color: rgba(255,255,255,0.5); font-family: 'Courier New', monospace; }
+    .lang-badge {
+        margin-left: auto; font-size: 22px; font-weight: 700; color: #4dd0ff;
+        background: rgba(77,208,255,0.12); padding: 6px 18px; border-radius: 20px;
+        text-transform: uppercase; letter-spacing: 1px;
+    }
+
+    .code-body { padding: 34px 10px; overflow: hidden; }
+
+    .line { display: flex; opacity: 0; animation: lineIn 0.35s ease forwards; }
+    .line-num {
+        width: 60px; flex-shrink: 0; text-align: right; padding-right: 26px;
+        color: rgba(255,255,255,0.25); font-size: 28px; font-family: 'Courier New', monospace;
+        user-select: none;
+    }
+    .line-code {
+        font-family: 'Courier New', monospace; font-size: 28px; line-height: 1.55;
+        color: #d4d4dc; white-space: pre; letter-spacing: 0.2px;
+    }
+    .line.highlight { background: rgba(255,210,60,0.08); border-left: 3px solid #ffd23c; }
+    .line.highlight .line-code { padding-left: 20px; }
+    .line.highlight .line-num { color: #ffd23c; }
+
+    .tok-keyword  { color: #c586c0; }
+    .tok-string   { color: #ce9178; }
+    .tok-comment  { color: #6a9955; font-style: italic; }
+    .tok-number   { color: #b5cea8; }
+    .tok-function { color: #dcdcaa; }
+    .tok-punct    { color: #ffd23c; }
+
+    @keyframes winIn  { to { opacity: 1; transform: scale(1); } }
+    @keyframes lineIn { to { opacity: 1; } }
+</style>
+</head>
+<body>
+    <div class="stage">
+        <div class="window">
+            <div class="titlebar">
+                <div class="dots">
+                    <div class="dot red"></div><div class="dot yellow"></div><div class="dot green"></div>
+                </div>
+                <div class="filename" id="filename"></div>
+                <div class="lang-badge" id="lang-badge"></div>
+            </div>
+            <div class="code-body" id="code-body"></div>
+        </div>
+    </div>
+
+    <script>
+        const data = window.__APEX_DATA__ || {
+            filename: 'example.js',
+            language: 'javascript',
+            lines: ['function hello() {', '  console.log("Hello, world!"); // greet', '  return 42;', '}'],
+            highlightLines: [],
+        };
+
+        document.getElementById('filename').textContent = data.filename || '';
+        document.getElementById('lang-badge').textContent = data.language || '';
+
+        const KEYWORDS = /\b(function|async|await|const|let|var|return|if|else|for|while|new|class|import|export|from|require|try|catch|throw|typeof|null|undefined|true|false|of|in|this|extends|default)\b/g;
+
+        function highlightTokens(raw) {
+            // Escape HTML first so injected code can't break the markup.
+            let s = raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+            // Order matters: comments and strings claimed first so keyword/number
+            // regexes don't reach inside them.
+            const placeholders = [];
+            const stash = (match, cls) => {
+                placeholders.push(`<span class="${cls}">${match}</span>`);
+                return `\u0000${placeholders.length - 1}\u0000`;
+            };
+
+            s = s.replace(/(\/\/.*$)/g, (m) => stash(m, 'tok-comment'));
+            s = s.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g, (m) => stash(m, 'tok-string'));
+            s = s.replace(KEYWORDS, (m) => stash(m, 'tok-keyword'));
+            s = s.replace(/\b(\d+\.?\d*)\b/g, (m) => stash(m, 'tok-number'));
+            s = s.replace(/\b([a-zA-Z_$][\w$]*)(?=\()/g, (m) => stash(m, 'tok-function'));
+            s = s.replace(/([{}()\[\];,.])/g, (m) => stash(m, 'tok-punct'));
+
+            s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => placeholders[i]);
+            return s;
+        }
+
+        const bodyEl = document.getElementById('code-body');
+        const STAGGER_MS = 90, START_MS = 300;
+        (data.lines || []).forEach((raw, i) => {
+            const lineEl = document.createElement('div');
+            lineEl.className = 'line' + ((data.highlightLines || []).includes(i) ? ' highlight' : '');
+            lineEl.style.animationDelay = (START_MS + i * STAGGER_MS) + 'ms';
+            lineEl.innerHTML = `
+                <div class="line-num">${i + 1}</div>
+                <div class="line-code">${highlightTokens(raw)}</div>
+            `;
+            bodyEl.appendChild(lineEl);
+        });
+
+        document.body.setAttribute('data-ready', '1');
+    </script>
+</body>
+</html>

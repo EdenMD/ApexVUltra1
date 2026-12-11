@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/asmr-visualizer.html — reference ASMR audio-reactive visual.
+
+  Simple test/starter casing for the ASMR pipeline: src/asmr-gen.js
+  generates the audio + event timeline, engine-ci.js slices it per scene,
+  html-record.js dispatches it frame-by-frame as `apexframe` — this file
+  is the part that actually turns those events into something on screen.
+
+  Reacts to two things injected by the engine (see html-record.js):
+    e.detail.amplitude   — 0-1, continuous, driven by the actual audio
+                            waveform. Used here for a soft breathing glow,
+                            so even a steady texture (rain/water/brushing)
+                            always has SOME visual motion.
+    e.detail.asmr         — event type string ('tap'|'crinkle'|'clink'|
+                            'squelch'|'swell'|'stroke') on the exact frame
+                            an ASMR event lands, else null.
+    e.detail.asmrData     — { t, intensity, type, layer } for that event.
+
+  Expected window.__APEX_DATA__ (all optional — has sane defaults so this
+  renders fine with nothing set, for a quick visual smoke test):
+    {
+      theme: 'tap' | 'water' | 'ice',   // controls palette only
+      label: 'ASMR TEST'                // small caption, optional
+    }
+
+  Config usage — pair with an output.asmr block so the audio you hear
+  matches the events you see:
+    output: {
+      asmr: { type: 'tapping', duration: 20, seed: 1 },
+    },
+    scenes: [{
+      duration: 20,
+      layers: [
+        { type: 'html-record', src: 'ApexCasing/asmr-visualizer.html',
+          audioSync: true, data: { theme: 'tap', label: 'ASMR TEST' },
+          width: 1080, height: 1920 },
+      ],
+    }],
+
+  This is an ApexCasing file — see documentations/ApexCasing.md.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    html, body { margin: 0; padding: 0; width: 1080px; height: 1920px; overflow: hidden; background: #0b0d12; }
+
+    .stage {
+        position: relative; width: 100%; height: 100%;
+        font-family: 'Arial', sans-serif;
+        display: flex; align-items: center; justify-content: center;
+        overflow: hidden;
+    }
+
+    canvas { position: absolute; inset: 0; }
+
+    .label {
+        position: absolute; bottom: 140px; left: 0; right: 0;
+        text-align: center; color: rgba(255,255,255,0.55);
+        font-size: 34px; font-weight: 700; letter-spacing: 6px;
+        text-transform: uppercase;
+    }
+</style>
+</head>
+<body>
+    <div class="stage">
+        <canvas id="cv" width="1080" height="1920"></canvas>
+        <div class="label" id="label"></div>
+    </div>
+
+    <script>
+        const data  = window.__APEX_DATA__ || {};
+        const theme = data.theme || 'tap';
+        document.getElementById('label').textContent = data.label || '';
+
+        // Palettes — kept simple/pastel, matches the calm ASMR aesthetic.
+        const PALETTES = {
+            tap:   { bg1: '#1a1420', bg2: '#0b0d12', core: '#ffb6d9', ripple: '#ffb6d9' },
+            water: { bg1: '#0e1f2b', bg2: '#0b0d12', core: '#8fe3ff', ripple: '#8fe3ff' },
+            ice:   { bg1: '#101823', bg2: '#0b0d12', core: '#cfe8ff', ripple: '#cfe8ff' },
+        };
+        const pal = PALETTES[theme] || PALETTES.tap;
+
+        const cv  = document.getElementById('cv');
+        const ctx = cv.getContext('2d');
+        const W = 1080, H = 1920;
+        const CX = W / 2, CY = H / 2;
+
+        // Deterministic-ish pseudo-random ripple placement (visual variety
+        // without needing real randomness — fine for a test casing).
+        let seed = 1337;
+        function prand() {
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+            return (seed % 10000) / 10000;
+        }
+
+        let ripples = [];      // { x, y, start, color, maxR }
+        let curAmp  = 0;       // smoothed amplitude for the breathing glow
+        const firedKeys = new Set();
+
+        function typeColor(type) {
+            if (type === 'tap')     return '#ffb6d9';
+            if (type === 'crinkle') return '#ffe08a';
+            if (type === 'clink')   return '#cfe8ff';
+            if (type === 'squelch') return '#b6ffb0';
+            if (type === 'swell')   return pal.core;
+            if (type === 'stroke')  return '#d8b6ff';
+            return pal.core;
+        }
+
+        function spawnRipple(type, intensity) {
+            const x = CX + (prand() - 0.5) * 520;
+            const y = CY + (prand() - 0.5) * 700;
+            ripples.push({
+                x, y,
+                color: typeColor(type),
+                maxR: 90 + 160 * Math.min(1, intensity ?? 0.7),
+                bornT: 0, // set immediately after push, from the apexframe t that triggered it
+            });
+        }
+
+        function draw(t, amp) {
+            // Background: soft radial gradient that breathes with amplitude.
+            const grad = ctx.createRadialGradient(CX, CY, 0, CX, CY, H * 0.75);
+            grad.addColorStop(0, pal.bg1);
+            grad.addColorStop(1, pal.bg2);
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, W, H);
+
+            // Center "breathing" orb — continuous amplitude-reactive glow.
+            const orbR = 140 + 90 * amp;
+            const orbGrad = ctx.createRadialGradient(CX, CY, 0, CX, CY, orbR);
+            orbGrad.addColorStop(0, pal.core + 'aa');
+            orbGrad.addColorStop(1, pal.core + '00');
+            ctx.fillStyle = orbGrad;
+            ctx.beginPath();
+            ctx.arc(CX, CY, orbR, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Ripples — expand + fade over ~0.9s from the moment they fired.
+            ripples = ripples.filter(r => (t - r.bornT) < 0.9);
+            for (const r of ripples) {
+                const age = Math.max(0, t - r.bornT);
+                const p   = Math.min(1, age / 0.9);
+                const r1  = r.maxR * p;
+                const alpha = (1 - p) * 0.55;
+                ctx.strokeStyle = hexToRgba(r.color, alpha);
+                ctx.lineWidth = 6 * (1 - p) + 1;
+                ctx.beginPath();
+                ctx.arc(r.x, r.y, r1, 0, Math.PI * 2);
+                ctx.stroke();
+
+                // A soft filled dot at the origin for the first moment —
+                // gives taps/clinks a little "impact point" even at r≈0.
+                if (p < 0.25) {
+                    ctx.fillStyle = hexToRgba(r.color, (1 - p / 0.25) * 0.8);
+                    ctx.beginPath();
+                    ctx.arc(r.x, r.y, 10 * (1 - p / 0.25) + 4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+        }
+
+        function hexToRgba(hex, a) {
+            const h = hex.replace('#', '');
+            const r = parseInt(h.substring(0, 2), 16);
+            const g = parseInt(h.substring(2, 4), 16);
+            const b = parseInt(h.substring(4, 6), 16);
+            return `rgba(${r},${g},${b},${a})`;
+        }
+
+        window.addEventListener('apexframe', (e) => {
+            const { t, amplitude, asmr, asmrData } = e.detail;
+
+            // Smooth the amplitude a little so the orb breathes instead of jitters.
+            const amp = amplitude || 0;
+            curAmp = curAmp * 0.7 + amp * 0.3;
+
+            if (asmr && asmrData) {
+                const key = asmrData.t.toFixed(3) + '::' + asmr;
+                if (!firedKeys.has(key)) {
+                    firedKeys.add(key);
+                    spawnRipple(asmr, asmrData.intensity);
+                    ripples[ripples.length - 1].bornT = t;
+                }
+            }
+
+            draw(t, curAmp);
+        });
+
+        // First paint before any audio frame arrives, so the layer isn't
+        // blank during setup/preview.
+        draw(0, 0);
+
+        document.body.setAttribute('data-ready', '1');
+    </script>
+</body>
+</html>

@@ -1,0 +1,233 @@
+# Stock Image Sequence & Rotate Ken Burns — Feature Documentation
+
+Two features added together, because the second exists mostly to be used inside the first: `stock-image-sequence` (many stock photos cutting through one scene instead of one held image) and `rotate-cw` / `rotate-ccw` (the first Ken Burns types that aren't pan/zoom/drift).
+
+---
+
+## Why These Exist
+
+A single held image works fine for a short scene. It doesn't work for a long one — a static photo for 30-40+ seconds reads as dead air, no matter how good the photo is. The fix isn't a fancier animation on one image, it's more images: several close-up/detail shots cutting through the scene, each with its own brief motion.
+
+`stock-image-sequence` is that: pass it several search queries (or one query sampled several ways), it downloads all of them the same way a single `stock-image` layer would, and mutates into an `image-sequence` layer that cuts between them on a timer.
+
+`rotate-cw`/`rotate-ccw` didn't exist for images before this — checked before building it, because it would have been an easy thing to assume was already there. `rotate` was only ever a *scene transition* type (`documentations/configsyntrax.md`) and a *shape*-layer spin (`animation:'spin'` on rects/circles/stars, in `drawShape`). Images only ever had `zoom-in`/`zoom-out`/`pan-*`/`drift`/`drift-reverse`. Added as a genuine new Ken Burns option in `drawImage` (`src/layers.js`), which `image-sequence` inherits automatically since `drawImageSequence` delegates to `drawImage` per slide.
+
+---
+
+## `stock-image-sequence`
+
+Resolves in **Phase -1** — the same phase as regular `stock-image` layers, in `src/image-api.js`'s `resolveStockImages()`. Runs before render, downloads every slide, then mutates the layer to `type: 'image-sequence'`.
+
+```js
+{
+  type: 'stock-image-sequence',
+
+  // ── Slides (pick one) ─────────────────────────────────────────────────
+  queries: [                          // one search per slide — for
+    'F-22 cockpit closeup',           // genuinely different subjects/angles
+    'F-22 engine nozzle closeup',
+    'F-22 weapons bay open',
+  ],
+  // — OR —
+  query: 'F-22 Raptor',  count: 8,    // one search, sampled 8 different
+                                       // ways (imageIndex 0..7) — for one
+                                       // subject viewed from different
+                                       // angles instead of a curated list
+
+  source: 'serpapi',                  // same source options as stock-image
+  fit: 'cover',
+
+  // cutEvery — seconds per slide. Omit it (recommended): image-sequence
+  // already defaults it to (real scene duration) / (slide count), so it
+  // auto-divides evenly across however long the scene actually ends up
+  // being once TTS is generated. Same reasoning as every other duration
+  // fix in this engine — don't hand-guess a number tied to real audio
+  // length when the real length is knowable instead.
+
+  // ── Per-slide animation (see below) ─────────────────────────────────
+  kenBurnsSequence: [ /* ... */ ],    // optional — see next section
+
+  // ── Position/size — same as any image layer ─────────────────────────
+  x: 0, y: 0, width: 1080, height: 1920,
+}
+```
+
+### `queries` vs `query`+`count`
+
+**`queries`** — a curated list, one search per slide. Use this when you want specific, deliberately different subjects (cockpit, engine, weapons bay, nose cone — each its own search). Each entry starts at that search's own top result (`imageIndex: 0`).
+
+**`query` + `count`** — one search, sampled `count` different ways (`imageIndex: 0, 1, 2, ...`). Use this when there isn't a natural list of different subjects, just "more photos of this one thing." Existing single-`stock-image` layers already use `imageIndex` this way; this just loops it.
+
+### How resolution works (`resolveStockImageSequenceLayer`, `src/image-api.js`)
+
+For each slide, in order:
+
+```
+1. Build a cache key from (query, source, orientation, imageIndex),
+   hash it, check work/stock-images/<hash>.jpg — reuse if it exists
+2. Not cached → run the exact same source-fallback chain a single
+   stock-image layer uses (serpapi with its own internal fallback,
+   then whatever other sources are configured)
+3. Slide succeeds → push its local path onto `srcs`
+4. Slide fails → log a warning, skip that ONE slide, keep going
+```
+
+This is deliberately the same download/cache/fallback machinery as a single `stock-image` layer — imported from `image-api.js`'s existing internals, not reimplemented. A 6-slide sequence missing one slide still renders fine; the remaining `cutEvery` segments just cover a bit more time each. Only if **every** slide fails does the whole layer degrade, to a plain dark `background` (`#0a0a12`) — same fallback pattern `pexels-video`/`giphy`/`video-source` all use.
+
+### After resolution
+
+The layer becomes:
+
+```js
+{ type: 'image-sequence', srcs: ['work/stock-images/abc123.jpg', ...], /* everything else unchanged */ }
+```
+
+`query`/`queries`/`count`/`source`/`orientation` are deleted (their job is done); `fit`, `x`/`y`/`width`/`height`, `cutEvery` (if you set one), and `kenBurnsSequence` all pass through untouched, because `drawImageSequence` already knows how to use them per slide.
+
+---
+
+## `kenBurnsSequence` — per-slide animation
+
+Without this, every slide in a sequence shares one `kenBurns`/`kenBurnsAmount` (inherited from the parent layer) — the same animation, repeated identically on every slide. `kenBurnsSequence` gives each slide its own instead.
+
+```js
+kenBurnsSequence: [
+  { kenBurns: 'zoom-in',    kenBurnsAmount: 0.32 },
+  { kenBurns: 'rotate-cw',  kenBurnsAmount: 0.3, rotateDeg: 10 },
+  { kenBurns: 'pan-left',   kenBurnsAmount: 0.3 },
+  { kenBurns: 'rotate-ccw', kenBurnsAmount: 0.3, rotateDeg: 10 },
+]
+```
+
+**Cycles** — `kenBurnsSequence[slideIndex % kenBurnsSequence.length]`. A 15-slide sequence with a 4-entry array repeats the pattern (slide 4 reuses entry 0, slide 5 reuses entry 1, and so on) rather than needing one entry per slide.
+
+**Mix, don't uniform-ize.** Putting `rotate-cw`/`rotate-ccw` on every entry makes the whole sequence spin uniformly, which reads as chaotic rather than deliberate. One rotate entry per 3-ish slides (roughly what both aircraft drops above use) reads as an accent instead.
+
+**Falls back cleanly.** No `kenBurnsSequence` → every slide uses the layer's own `kenBurns`/`kenBurnsAmount`/`rotateDeg`, exactly like before this feature existed. Fully backward compatible — this was checked directly against `drawImageSequence`'s logic before shipping, not assumed.
+
+Implementation (`src/layers.js`, `drawImageSequence`):
+
+```js
+const kb = Array.isArray(l.kenBurnsSequence) && l.kenBurnsSequence.length
+    ? l.kenBurnsSequence[idx % l.kenBurnsSequence.length]
+    : null;
+const seg = { ...l, type: 'image', src: srcs[idx],
+    ...(kb ? { kenBurns: kb.kenBurns, kenBurnsAmount: kb.kenBurnsAmount, rotateDeg: kb.rotateDeg } : {}) };
+```
+
+---
+
+## `rotate-cw` / `rotate-ccw` — the new Ken Burns types
+
+Work on **any** image layer — a single `stock-image`, a `video`/`pexels-video`-resolved `image-sequence`, or a `stock-image-sequence` slide. Not exclusive to sequences; just most useful there since a single-image scene rotating for its whole 8-10s reads fine too.
+
+```js
+{
+  type: 'stock-image',
+  query: 'B-21 Raider flying wing stealth bomber design',
+  kenBurns: 'rotate-ccw',
+  kenBurnsAmount: 0.3,   // still controls degrees here, same field as pan/zoom
+  rotateDeg: 10,         // optional explicit override — see below
+}
+```
+
+### How the rotation amount is chosen
+
+`rotateDeg` if you set it, explicitly, in degrees. If you don't, it falls back to `kenBurnsAmount * 90` — so the *same* `kenBurnsAmount` field that controls pan/zoom intensity elsewhere also controls rotation intensity here, at a scale where the default `kenBurnsAmount` (0.07) gives a barely-there ~6° sway, and the 0.3 used throughout the aircraft-drop configs gives a clearly visible ~27° swing. Set `rotateDeg` directly when you want a specific angle regardless of `kenBurnsAmount`.
+
+### Why the image is scaled up slightly for rotation
+
+```js
+case 'rotate-cw':  ex = 1 + amt*0.5; rot =  (l.rotateDeg ?? amt*90) * Math.PI/180 * ep; break;
+case 'rotate-ccw': ex = 1 + amt*0.5; rot = -(l.rotateDeg ?? amt*90) * Math.PI/180 * ep; break;
+```
+
+A rotated rectangle's corners sweep outside its own unrotated bounding box. Without the extra `ex` scale, the frame's fixed clip rect would reveal empty space at the corners at the rotation's peak. The `amt*0.5` oversize is enough headroom for the rotation angles this is tuned for (roughly up to 30-ish degrees); a much larger `rotateDeg` than that would need proportionally more oversize than the default gives it.
+
+### What's actually rotating
+
+The image rotates around its own center, within the layer's **fixed, unrotated** clip rectangle — so what you see is a background subtly spinning behind a static frame, not the whole frame boundary tilting. That's the same "cropped rotating background" look plenty of short-form edits use deliberately; if you wanted the frame itself to tilt, that's a different effect (not this one).
+
+```js
+if (rot) {
+    const cx = x + w/2 + ox, cy = y + h/2 + oy;
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.drawImage(img, -iw/2, -ih/2, iw, ih);
+} else {
+    ctx.drawImage(img, x + (w-iw)/2 + ox, y + (h-ih)/2 + oy, iw, ih);
+}
+```
+
+The `else` branch is byte-identical to every pre-existing Ken Burns type's draw call — `rot` is `0` for all of them, so nothing about `zoom-in`/`zoom-out`/`pan-*`/`drift`/`drift-reverse` changed. This was a deliberate constraint while building it, not an accident: zero risk of regressing any config that predates this feature.
+
+---
+
+## Usage Examples
+
+### A long Design Philosophy scene, 4 close-up slides, 2 of them rotating
+
+```js
+{
+  type: 'stock-image-sequence',
+  queries: [
+    'Su-57 Felon internal weapons bay open',
+    'Su-57 Felon engine nozzle thrust vectoring closeup',
+    'Su-57 Felon cockpit avionics panel',
+    'Su-57 Felon radar nose cone closeup',
+  ],
+  source: 'serpapi',
+  fit: 'cover',
+  kenBurnsSequence: [
+    { kenBurns: 'zoom-in',    kenBurnsAmount: 0.32 },
+    { kenBurns: 'rotate-cw',  kenBurnsAmount: 0.3, rotateDeg: 10 },
+    { kenBurns: 'pan-left',   kenBurnsAmount: 0.3 },
+    { kenBurns: 'rotate-ccw', kenBurnsAmount: 0.3, rotateDeg: 10 },
+  ],
+  x: 0, y: 0, width: 1080, height: 1920,
+}
+```
+
+### A single image, one scene, rotating on its own (no sequence needed)
+
+```js
+{
+  type: 'stock-image',
+  query: 'B-21 Raider stealth bomber in flight',
+  source: 'serpapi',
+  kenBurns: 'rotate-cw', kenBurnsAmount: 0.3, rotateDeg: 10,
+}
+```
+
+### One subject, many angles, no curated list
+
+```js
+{
+  type: 'stock-image-sequence',
+  query: 'X-37B spaceplane',
+  count: 12,
+  source: 'serpapi',
+  fit: 'cover',
+}
+// cutEvery and kenBurnsSequence both omitted — every slide shares one
+// default kenBurns, auto-divided evenly across the real scene duration.
+```
+
+---
+
+## Graceful Degradation
+
+Same pattern as `video`/`pexels-video`/`giphy`:
+
+```
+[ImageAPI]  ✗ seq slide 3/6 failed for "..." — skipping this slide
+```
+
+One bad slide → skipped, sequence continues with fewer slides. Every slide fails → the whole layer becomes `{ type: 'background', color: '#0a0a12' }`, render completes, no crash.
+
+---
+
+## Related
+
+- `Pexels.md` / `Video.md` — the download → cache → mutate-to-`image-sequence` pattern this reuses, originally built for video-to-frames extraction.
+- `documentations/configsyntrax.md` — where the `rotate` *transition* type (a different feature, between scenes) is documented, for anyone who goes looking for "rotate" and finds that first.

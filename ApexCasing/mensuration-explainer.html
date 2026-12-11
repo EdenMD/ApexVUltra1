@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/mensuration-explainer.html
+  ─────────────────────────────────────────────────────────────────────────
+  Same audioSync trigger engine as math-latex-explainer.html — a spoken
+  word fires a command — PLUS a `shape` action type so a triangle,
+  rectangle, or circle can be drawn on-cue right alongside the LaTeX
+  formula work. One shared clock for the diagram AND the algebra, which
+  is the whole point: "draw the base when I say base" needs the shape's
+  timing and the equation's timing to be the same system, not two.
+
+  Everything from math-latex-explainer.html still works unchanged
+  (write/replace/moveTo/erase/highlight/circle/line/fadeGroup/clearAll) —
+  see that file's header comment for those. This file adds exactly one
+  new action type on top.
+
+  ── NEW: type: 'shape' ─────────────────────────────────────────────────
+  {
+    id:        string,             // required — for fadeGroup/erase/label refs
+    type:      'shape',
+    shapeType: 'rect' | 'triangle' | 'circle',
+    trigger:   { wordText / occurrence | atSeconds | afterId / offset },  // same as always
+
+    // rect:      x, y, w, h            (x,y = top-left corner)
+    // triangle:  points: [[x1,y1],[x2,y2],[x3,y3]]
+    // circle:    cx, cy, r
+
+    stroke:      string,   // default theme.accent
+    strokeWidth: number,   // default 6
+    duration:    number,   // seconds to trace the outline (default 0.9)
+    fillAfter:   boolean,  // fill once traced (default false)
+    fillColor:   string,   // default stroke @ low opacity
+  }
+
+  A shape's `id` can be targeted by `erase` / `highlight` / `fadeGroup`
+  exactly like a written equation can — they share one registry.
+  Dimension labels (e.g. "8 cm") are just ordinary `write` commands
+  positioned wherever you know the shape's geometry puts that edge —
+  no new mechanism needed for those, `write` already does it.
+
+  ── NEW: type: 'progress' ──────────────────────────────────────────────
+  A literal filling bar — for building intuition BEFORE any fraction
+  notation appears. Use this to visually show "how much gets done in
+  one unit of time" so the fraction that follows isn't the first thing
+  a beginner sees.
+  {
+    id: string, type: 'progress', trigger: {...},
+    x, y, w, h,        // bar position/size (h defaults to 60)
+    target: number,    // 0..1, how full the bar ends up (default 1)
+    duration: number,  // fill animation length, seconds (default 1.5)
+    color: string, trackColor: string, label: string,
+  }
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 1080px; height: 1920px;
+    background: var(--bg, #0a0a12); overflow: hidden;
+    font-family: 'Georgia', 'Times New Roman', serif;
+  }
+  #stage { position: relative; width: 1080px; height: 1920px; }
+  #title {
+    position: absolute; top: 90px; left: 0; width: 1080px;
+    text-align: center; font-family: Arial, sans-serif;
+    font-weight: 800; font-size: 46px; letter-spacing: 1px;
+    color: var(--muted, rgba(255,255,255,0.55)); text-transform: uppercase;
+  }
+  .math-el {
+    position: absolute; transform: translate(-50%, -50%) scale(0.001);
+    opacity: 0; color: var(--text, #ffffff);
+    filter: drop-shadow(0 0 0px transparent);
+    will-change: transform, opacity, left, top, filter;
+  }
+  .math-el .katex { font-size: 1em; }
+  #shape-layer, #fx-layer {
+    position: absolute; top: 0; left: 0; width: 1080px; height: 1920px;
+    pointer-events: none;
+  }
+  #ready-flag { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="title"></div>
+  <svg id="shape-layer" viewBox="0 0 1080 1920"></svg>
+  <div id="mathLayer"></div>
+  <svg id="fx-layer" viewBox="0 0 1080 1920"></svg>
+</div>
+<div id="ready-flag"></div>
+
+<script>
+(function () {
+  const DATA  = window.__APEX_DATA__ || {};
+  const theme = Object.assign({
+    bg: '#0a0a12', text: '#ffffff', accent: '#ffdd00',
+    muted: 'rgba(255,255,255,0.55)', glow: '#ffdd00',
+  }, DATA.theme || {});
+  document.documentElement.style.setProperty('--bg', theme.bg);
+  document.documentElement.style.setProperty('--text', theme.text);
+  document.documentElement.style.setProperty('--muted', theme.muted);
+
+  const DEFAULT_SIZE  = DATA.defaultFontSize || 88;
+  const CAPTION_SAFE  = DATA.captionSafe !== false;
+  const CAPTION_LIMIT = 1640;
+
+  const titleEl = document.getElementById('title');
+  if (DATA.title) titleEl.textContent = DATA.title;
+
+  const mathLayer  = document.getElementById('mathLayer');
+  const fxLayer    = document.getElementById('fx-layer');
+  const shapeLayer = document.getElementById('shape-layer');
+
+  function clampY(y) { return CAPTION_SAFE ? Math.min(y, CAPTION_LIMIT - 40) : y; }
+
+  // ── Easing / clamp ──────────────────────────────────────────────────
+  function easeOutBack(p) { const c1=1.70158,c3=c1+1; return 1+c3*Math.pow(p-1,3)+c1*Math.pow(p-1,2); }
+  function easeInOut(p) { return p<0.5 ? 2*p*p : 1-Math.pow(-2*p+2,2)/2; }
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  // ── LaTeX element registry (identical to math-latex-explainer.js) ───
+  const els = {};
+  function renderLatex(el, latex) {
+    try { window.katex.render(String(latex), el, { throwOnError: false, displayMode: false }); }
+    catch (e) { el.textContent = String(latex); }
+  }
+  function makeEl(cmd) {
+    const el = document.createElement('div');
+    el.className = 'math-el';
+    el.style.left = cmd.x + 'px'; el.style.top = clampY(cmd.y) + 'px';
+    el.style.fontSize = (cmd.size || DEFAULT_SIZE) + 'px';
+    el.style.color = cmd.color || theme.text;
+    mathLayer.appendChild(el);
+    renderLatex(el, cmd.latex);
+    const rec = { el, x: cmd.x, y: clampY(cmd.y), size: cmd.size||DEFAULT_SIZE, color: cmd.color||theme.text,
+      state:'entering', animStart:null, animDur:cmd.duration||0.42,
+      fromX:cmd.x, fromY:clampY(cmd.y), toX:cmd.x, toY:clampY(cmd.y) };
+    els[cmd.id] = rec;
+    return rec;
+  }
+
+  // ── Shape registry (NEW) ─────────────────────────────────────────────
+  const shapes = {};  // id -> { el, kind, geom, length, state, animStart, animDur, stroke, fillAfter, fillColor, opacity }
+  const bars = {};    // id -> { fillEl, x, y, w, h, target, animStart, animDur }
+
+  function makeBar(cmd) {
+    const x = cmd.x, y = clampY(cmd.y), w = cmd.w, h = cmd.h || 60;
+    const track = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    track.setAttribute('x', x); track.setAttribute('y', y);
+    track.setAttribute('width', w); track.setAttribute('height', h);
+    track.setAttribute('rx', h / 2);
+    track.setAttribute('fill', 'none');
+    track.setAttribute('stroke', cmd.trackColor || 'rgba(255,255,255,0.25)');
+    track.setAttribute('stroke-width', 4);
+    shapeLayer.appendChild(track);
+
+    const fill = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    fill.setAttribute('x', x); fill.setAttribute('y', y);
+    fill.setAttribute('width', 0); fill.setAttribute('height', h);
+    fill.setAttribute('rx', h / 2);
+    fill.setAttribute('fill', cmd.color || theme.accent);
+    shapeLayer.appendChild(fill);
+
+    if (cmd.label) {
+      const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      txt.setAttribute('x', x); txt.setAttribute('y', y - 18);
+      txt.setAttribute('fill', cmd.color || theme.text);
+      txt.setAttribute('font-size', '34'); txt.setAttribute('font-family', 'Arial, sans-serif');
+      txt.textContent = cmd.label;
+      shapeLayer.appendChild(txt);
+    }
+
+    bars[cmd.id] = {
+      fill, x, y, w, h, target: cmd.target !== undefined ? cmd.target : 1,
+      animStart: null, animDur: cmd.duration || 1.5,
+    };
+    return bars[cmd.id];
+  }
+
+  function updateBars(t) {
+    Object.values(bars).forEach((b) => {
+      if (b.animStart === null) return;
+      const p = clamp01((t - b.animStart) / b.animDur);
+      const w = b.w * b.target * easeInOut(p);
+      b.fill.setAttribute('width', w);
+    });
+  }
+
+
+  function polyLen(pts) {
+    let total = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x1,y1] = pts[i], [x2,y2] = pts[(i+1) % pts.length];
+      total += Math.hypot(x2-x1, y2-y1);
+    }
+    return total;
+  }
+
+  function makeShape(cmd) {
+    let el, length;
+    const stroke = cmd.stroke || theme.accent;
+    const sw = cmd.strokeWidth || 6;
+
+    if (cmd.shapeType === 'rect') {
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      el.setAttribute('x', cmd.x); el.setAttribute('y', clampY(cmd.y));
+      el.setAttribute('width', cmd.w); el.setAttribute('height', cmd.h);
+      length = 2 * (cmd.w + cmd.h);
+    } else if (cmd.shapeType === 'triangle') {
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      const pts = cmd.points.map((p) => [p[0], clampY(p[1])]);
+      el.setAttribute('points', pts.map((p) => p.join(',')).join(' '));
+      length = polyLen(pts);
+    } else if (cmd.shapeType === 'circle') {
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      el.setAttribute('cx', cmd.cx); el.setAttribute('cy', clampY(cmd.cy)); el.setAttribute('r', cmd.r);
+      length = 2 * Math.PI * cmd.r;
+    } else {
+      return null;
+    }
+
+    el.setAttribute('fill', 'none');
+    el.setAttribute('stroke', stroke);
+    el.setAttribute('stroke-width', sw);
+    el.setAttribute('stroke-linejoin', 'round');
+    el.setAttribute('stroke-dasharray', length);
+    el.setAttribute('stroke-dashoffset', length);
+    shapeLayer.appendChild(el);
+
+    shapes[cmd.id] = {
+      el, length, state: 'drawing', animStart: null, animDur: cmd.duration || 0.9,
+      stroke, fillAfter: !!cmd.fillAfter, fillColor: cmd.fillColor || stroke, opacity: 1,
+    };
+    return shapes[cmd.id];
+  }
+
+  // ── Trigger engine (identical pattern to math-latex-explainer.js) ───
+  const commands = Array.isArray(DATA.commands) ? DATA.commands.slice() : [];
+  const wordCounts = {}; const firedAt = {}; const firedFlag = new Set();
+  let lastWordStart = null;
+
+  function normWord(w) { return String(w||'').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+  function triggerReady(cmd, t) {
+    const trg = cmd.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText); const occ = trg.occurrence || 1;
+      return wordCounts[want] === occ && cmd._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    if (trg.afterId !== undefined) {
+      const base = firedAt[trg.afterId];
+      return base !== undefined && t >= base + (trg.offset || 0);
+    }
+    return false;
+  }
+
+  function fire(cmd, t, tag) {
+    const key = cmd.id + '::' + commands.indexOf(cmd);
+    if (firedFlag.has(key)) return;
+    firedFlag.add(key);
+    firedAt[cmd.id] = t;
+    if (tag === 'fallback') console.log('[Mensuration] fallback-fired:', cmd.id || cmd.type, 'at t=' + t.toFixed(2));
+    runAction(cmd, t);
+  }
+
+  function runAction(cmd, t) {
+    switch (cmd.type) {
+      case 'write': { const rec = makeEl(cmd); rec.animStart = t; break; }
+      case 'replace': { const rec = els[cmd.target]; if (!rec) return;
+        renderLatex(rec.el, cmd.latex); rec.state='entering'; rec.animStart=t; rec.animDur=cmd.duration||0.3; break; }
+      case 'moveTo': { const rec = els[cmd.target]; if (!rec) return;
+        rec.fromX=rec.x; rec.fromY=rec.y; rec.toX=cmd.x; rec.toY=clampY(cmd.y);
+        rec.state='moving'; rec.animStart=t; rec.animDur=cmd.duration||0.5; break; }
+      case 'erase': {
+        const rec = els[cmd.target];
+        if (rec) { rec.state='erasing'; rec.animStart=t; rec.animDur=cmd.duration||0.35; return; }
+        const sh = shapes[cmd.target];
+        if (sh) { sh.state='erasing'; sh.animStart=t; sh.animDur=cmd.duration||0.35; }
+        break;
+      }
+      case 'highlight': { const rec = els[cmd.target]; if (!rec) return;
+        rec.state='highlighting'; rec.animStart=t; rec.animDur=cmd.holdSec||0.55; break; }
+      case 'circle': drawFx('circle', cmd, t); break;
+      case 'line':   drawFx('line', cmd, t); break;
+      case 'fadeGroup': {
+        (cmd.targets||[]).forEach((id) => {
+          const rec = els[id];
+          if (rec) { rec.fadeTarget = cmd.opacity!==undefined?cmd.opacity:0.28; rec.fadeStart=t;
+            rec.fadeDur=cmd.duration||0.4; rec.fadeFrom=parseFloat(rec.el.style.opacity||'1'); return; }
+          const sh = shapes[id];
+          if (sh) { sh.fadeTarget = cmd.opacity!==undefined?cmd.opacity:0.28; sh.fadeStart=t;
+            sh.fadeDur=cmd.duration||0.4; sh.fadeFrom=sh.opacity; }
+        });
+        break;
+      }
+      case 'clearAll': {
+        Object.values(els).forEach((rec) => { rec.state='erasing'; rec.animStart=t; rec.animDur=cmd.duration||0.3; });
+        Object.values(shapes).forEach((sh) => { sh.state='erasing'; sh.animStart=t; sh.animDur=cmd.duration||0.3; });
+        break;
+      }
+      case 'shape': { makeShape(cmd).animStart = t; break; }
+      case 'progress': { makeBar(cmd).animStart = t; break; }
+    }
+  }
+
+  const fxState = [];
+  function drawFx(kind, cmd, t) {
+    const rec = els[cmd.target]; if (!rec) return;
+    fxState.push({ kind, rec, start: t, dur: cmd.duration || 0.6, color: cmd.color || theme.accent });
+  }
+  function updateFx(t) {
+    fxLayer.innerHTML = '';
+    fxState.forEach((fx) => {
+      const p = clamp01((t - fx.start) / fx.dur); if (p <= 0) return;
+      const bx = fx.rec.x, by = fx.rec.y;
+      const w = fx.rec.el.offsetWidth || 120, h = fx.rec.el.offsetHeight || 80;
+      if (fx.kind === 'circle') {
+        const rx = w*0.72, ry = h*0.85;
+        const c = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+        c.setAttribute('cx', bx); c.setAttribute('cy', by); c.setAttribute('rx', rx); c.setAttribute('ry', ry);
+        c.setAttribute('fill', 'none'); c.setAttribute('stroke', fx.color);
+        c.setAttribute('stroke-width', 6); c.setAttribute('stroke-linecap', 'round');
+        const circ = 2*Math.PI*Math.max(rx,ry)*1.15;
+        c.setAttribute('stroke-dasharray', circ); c.setAttribute('stroke-dashoffset', circ*(1-easeInOut(p)));
+        fxLayer.appendChild(c);
+      } else if (fx.kind === 'line') {
+        const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        const x1=bx-w*0.6, y1=by+h*0.35, x2=bx+w*0.6, y2=by-h*0.35;
+        l.setAttribute('x1', x1); l.setAttribute('y1', y1);
+        l.setAttribute('x2', x1+(x2-x1)*easeInOut(p)); l.setAttribute('y2', y1+(y2-y1)*easeInOut(p));
+        l.setAttribute('stroke', fx.color); l.setAttribute('stroke-width', 7); l.setAttribute('stroke-linecap', 'round');
+        fxLayer.appendChild(l);
+      }
+    });
+  }
+
+  function updateElements(t) {
+    Object.values(els).forEach((rec) => {
+      if (rec.state === 'moving') {
+        const p = clamp01((t-rec.animStart)/rec.animDur), e = easeInOut(p);
+        rec.x = rec.fromX+(rec.toX-rec.fromX)*e; rec.y = rec.fromY+(rec.toY-rec.fromY)*e;
+        rec.el.style.left = rec.x+'px'; rec.el.style.top = rec.y+'px';
+        rec.el.style.transform = 'translate(-50%,-50%) scale(1)';
+        if (p >= 1) { rec.state='idle'; rec.x=rec.toX; rec.y=rec.toY; }
+      } else if (rec.state === 'entering') {
+        const p = clamp01((t-rec.animStart)/rec.animDur), scale = Math.max(0, easeOutBack(p));
+        rec.el.style.transform = `translate(-50%,-50%) scale(${scale})`;
+        rec.el.style.opacity = String(clamp01(p*1.4));
+        if (p >= 1) rec.state = 'idle';
+      } else if (rec.state === 'erasing') {
+        const p = clamp01((t-rec.animStart)/rec.animDur), scale = 1-p*0.4;
+        rec.el.style.transform = `translate(-50%,-50%) scale(${scale})`;
+        rec.el.style.opacity = String(1-p);
+        if (p >= 1) { rec.el.style.display = 'none'; rec.state = 'gone'; }
+      } else if (rec.state === 'highlighting') {
+        const p = clamp01((t-rec.animStart)/rec.animDur), glow = Math.sin(p*Math.PI)*26;
+        rec.el.style.filter = `drop-shadow(0 0 ${glow}px ${theme.glow})`;
+        rec.el.style.color = p < 0.85 ? theme.accent : rec.color;
+        if (p >= 1) { rec.state='idle'; rec.el.style.filter='none'; rec.el.style.color=rec.color; }
+      }
+      if (rec.fadeTarget !== undefined) {
+        const p = clamp01((t-rec.fadeStart)/rec.fadeDur);
+        const op = rec.fadeFrom+(rec.fadeTarget-rec.fadeFrom)*easeInOut(p);
+        if (rec.state !== 'entering' && rec.state !== 'erasing') rec.el.style.opacity = String(op);
+      }
+    });
+  }
+
+  // ── Per-frame shape animation (NEW) ─────────────────────────────────
+  function updateShapes(t) {
+    Object.values(shapes).forEach((sh) => {
+      if (sh.state === 'drawing') {
+        const p = clamp01((t - sh.animStart) / sh.animDur);
+        sh.el.setAttribute('stroke-dashoffset', sh.length * (1 - easeInOut(p)));
+        if (p >= 1) {
+          sh.state = 'idle';
+          if (sh.fillAfter) {
+            sh.el.setAttribute('fill', sh.fillColor);
+            sh.el.setAttribute('fill-opacity', '0.001');
+            sh._fillStart = t;
+          }
+        }
+      } else if (sh._fillStart !== undefined && t - sh._fillStart < 0.4) {
+        const p = clamp01((t - sh._fillStart) / 0.4);
+        sh.el.setAttribute('fill-opacity', String(0.28 * p));
+      } else if (sh.state === 'erasing') {
+        const p = clamp01((t - sh.animStart) / sh.animDur);
+        sh.el.setAttribute('stroke-dashoffset', sh.length * p);
+        sh.opacity = 1 - p;
+        sh.el.setAttribute('opacity', String(sh.opacity));
+        if (p >= 1) sh.state = 'gone';
+      }
+      if (sh.fadeTarget !== undefined) {
+        const p = clamp01((t - sh.fadeStart) / sh.fadeDur);
+        sh.opacity = sh.fadeFrom + (sh.fadeTarget - sh.fadeFrom) * easeInOut(p);
+        if (sh.state !== 'erasing') sh.el.setAttribute('opacity', String(sh.opacity));
+      }
+    });
+  }
+
+  // ── Main frame handler ───────────────────────────────────────────────
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm] || 0) + 1;
+      commands.forEach((cmd) => { if (cmd.trigger && cmd.trigger.wordText !== undefined) cmd._wordArmed = true; });
+    }
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (firedFlag.has(key)) return;
+      if (triggerReady(cmd, t)) fire(cmd, t);
+    });
+    updateElements(t);
+    updateShapes(t);
+    updateBars(t);
+    updateFx(t);
+  });
+
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null || t < sceneDur - 0.15) return;
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (!firedFlag.has(key)) fire(cmd, t, 'fallback');
+    });
+  });
+
+  document.getElementById('ready-flag').setAttribute('data-ready', '1');
+  document.body.setAttribute('data-ready', '1');
+})();
+</script>
+</body>
+</html>

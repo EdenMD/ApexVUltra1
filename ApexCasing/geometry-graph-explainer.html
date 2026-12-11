@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/geometry-graph-explainer.html
+  ─────────────────────────────────────────────────────────────────────────
+  Same word-synced trigger engine as math-latex-explainer.html /
+  mensuration-explainer.html — one clock, everything fires off a command.
+  Superset of mensuration-explainer (all of its action types work
+  unchanged: write/replace/moveTo/erase/highlight/circle/line/fadeGroup/
+  clearAll/shape[rect,triangle,circle]/progress).
+
+  Adds THREE new capability groups, all command-based, all sharing the
+  same erase/highlight/fadeGroup registries as everything else:
+
+  ── 1. Extended 2D shape types (type:'shape') ──────────────────────────
+  shapeType now also accepts:
+    'polygon'   points:[[x,y],...]                 (n-sided, any n)
+    'point'     cx, cy, r (default 8)               — filled vertex dot
+    'vector'    points:[[x1,y1],[x2,y2]]             — arrow A→B
+    'arc'       cx, cy, r, startAngle, endAngle (deg), wedge:boolean
+                (wedge:true closes the arc back to the center — a pie
+                 slice / angle wedge; false is just the curved stroke)
+    'segment'   points:[[x1,y1],[x2,y2]]             — plain line, no
+                arrowhead (chords, tangents, extended sides, bisectors)
+    'rightAngle' vertex:[x,y], dir1:[dx,dy], dir2:[dx,dy], size
+                — the little corner-square marker for a 90° angle.
+                dir1/dir2 don't need to be unit vectors or even the
+                same length as the real sides — point each one from
+                the vertex toward the other end of that side (e.g.
+                dir1 = [B.x-A.x, B.y-A.y]) and it normalizes for you.
+    'tick'      equal-mark strokes — one id can hold several marks so
+                erase/highlight/fadeGroup treat the set as one unit.
+                mode:'segment' (default): points:[[x1,y1],[x2,y2]],
+                  count (1-3+ marks = how many equal-sides marks),
+                  length, spacing, position (0..1 along the segment,
+                  default 0.5/midpoint) — "these two sides are equal"
+                mode:'angle': cx, cy, angle (deg, protractor
+                  convention: 0=up, 90=right — same as arc's), radius,
+                  count, length, spacing — "these two angles are equal"
+  All still take stroke/strokeWidth/duration/fillAfter/fillColor (tick
+  takes stroke/strokeWidth/duration, no fill) and are traced/popped
+  on-cue the same way rect/triangle/circle already are. Point labels
+  ("A", "5 cm", "62°") are just ordinary `write` commands placed at the
+  coordinate you already know — no new mechanism needed there.
+
+  ── 2. 2D function/data graphing ────────────────────────────────────────
+  { id, type:'axes', trigger:{...}, x, y, w, h,
+    xMin, xMax, yMin, yMax, xStep, yStep,
+    showGrid:boolean, labelX:string, labelY:string, color, duration }
+    Draws an axis box in the given pixel rect and registers a
+    data-space→pixel transform under this id for plot/graphPoint to use.
+
+  { id, type:'plot', axesId, trigger:{...},
+    fn: 'x*x - 2*x + 1'   // JS expression string in terms of x, evaluated
+                          // with Math in scope. ONLY use this with your
+                          // own generated configs — it runs via Function(),
+                          // same trust boundary as the rest of DATA.
+    // — OR — points:[[x,y],...] for raw/data-driven curves —
+    samples, stroke, strokeWidth, duration }
+    Traces a curve left-to-right inside the axes box.
+
+  { id, type:'graphPoint', axesId, trigger:{...}, x, y, r, color, duration }
+    Pops a dot at one data coordinate on an already-drawn axes.
+
+  ── 3. 3D solids (type:'shape3d' / 'label3d' / 'camera') ────────────────
+  Pure-JS vertex projection + painter's-algorithm SVG rendering — no
+  WebGL, no three.js, no CDN. Headless Chromium in CI almost always
+  launches with --disable-gpu, which silently kills WebGL context
+  creation; this does the same job in plain vector math instead, so it
+  renders correctly in exactly that environment. Everything is
+  triggered exactly like the 2D layers, same command shapes as before.
+
+  { id, type:'shape3d', trigger:{...},
+    solidType: 'box'|'sphere'|'cylinder'|'cone'|'pyramid'|'plane',
+    position:[x,y,z],                 // three.js world units
+    size:  number  // box: cube side | sphere: radius | cone/cylinder: radius
+         | [w,h,d] // box only
+         | {radius, radiusTop, radiusBottom, height},  // cylinder/cone override
+    color, wireframe:boolean, opacity:number,
+    rotation:[rx,ry,rz],               // static starting rotation, radians
+    spin:{x,y,z},                      // continuous rad/sec after reveal
+    duration }                         // scale-in reveal time, default 0.8
+    fillAfter isn't a thing here — 3D objects are solid by default; set
+    wireframe:true for an outline-only look (good for "here's the shape
+    before we fill it in" beats).
+
+  { id, type:'label3d', trigger:{...}, anchor: id3D | [x,y,z], latex,
+    offset:[dx,dy], size, color }
+    A normal LaTeX label that re-projects to screen space every frame,
+    so it stays pinned to a 3D object/point through rotation and camera
+    moves. Anchor an id3D to track a moving/spinning solid; anchor a
+    literal [x,y,z] to label a fixed point in the scene.
+
+  { id, type:'camera', trigger:{...}, position:[x,y,z], lookAt:[x,y,z],
+    duration }
+    Animates the camera to a new position/target — push-in, orbit step,
+    reveal-from-behind, etc.
+
+  erase / highlight / fadeGroup / clearAll all reach into shapes3d and
+  the axes/plot registries too, same as they already reach into 2D
+  shapes — one id space, one set of verbs, regardless of layer.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 1080px; height: 1920px;
+    background: var(--bg, #0a0a12); overflow: hidden;
+    font-family: 'Georgia', 'Times New Roman', serif;
+  }
+  #stage { position: relative; width: 1080px; height: 1920px; }
+  #title {
+    position: absolute; top: 90px; left: 0; width: 1080px;
+    text-align: center; font-family: Arial, sans-serif;
+    font-weight: 800; font-size: 46px; letter-spacing: 1px;
+    color: var(--muted, rgba(255,255,255,0.55)); text-transform: uppercase;
+  }
+  .math-el {
+    position: absolute; transform: translate(-50%, -50%) scale(0.001);
+    opacity: 0; color: var(--text, #ffffff);
+    filter: drop-shadow(0 0 0px transparent);
+    will-change: transform, opacity, left, top, filter;
+  }
+  .math-el .katex { font-size: 1em; }
+  #shape-layer, #fx-layer, #graph-layer {
+    position: absolute; top: 0; left: 0; width: 1080px; height: 1920px;
+    pointer-events: none;
+  }
+  #solid3d-layer {
+    position: absolute; top: 0; left: 0; width: 1080px; height: 1920px;
+    pointer-events: none;
+  }
+  #ready-flag { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="title"></div>
+  <svg id="graph-layer" viewBox="0 0 1080 1920"></svg>
+  <svg id="shape-layer" viewBox="0 0 1080 1920"></svg>
+  <svg id="solid3d-layer" viewBox="0 0 1080 1920"></svg>
+  <div id="mathLayer"></div>
+  <svg id="fx-layer" viewBox="0 0 1080 1920"></svg>
+</div>
+<div id="ready-flag"></div>
+
+<script>
+(function () {
+  const DATA  = window.__APEX_DATA__ || {};
+  const theme = Object.assign({
+    bg: '#0a0a12', text: '#ffffff', accent: '#ffdd00',
+    muted: 'rgba(255,255,255,0.55)', glow: '#ffdd00',
+  }, DATA.theme || {});
+  document.documentElement.style.setProperty('--bg', theme.bg);
+  document.documentElement.style.setProperty('--text', theme.text);
+  document.documentElement.style.setProperty('--muted', theme.muted);
+
+  const DEFAULT_SIZE  = DATA.defaultFontSize || 88;
+  const CAPTION_SAFE  = DATA.captionSafe !== false;
+  const CAPTION_LIMIT = 1640;
+  const W = 1080, H = 1920;
+
+  const titleEl = document.getElementById('title');
+  if (DATA.title) titleEl.textContent = DATA.title;
+
+  const mathLayer  = document.getElementById('mathLayer');
+  const fxLayer    = document.getElementById('fx-layer');
+  const shapeLayer = document.getElementById('shape-layer');
+  const graphLayer = document.getElementById('graph-layer');
+
+  function clampY(y) { return CAPTION_SAFE ? Math.min(y, CAPTION_LIMIT - 40) : y; }
+
+  // ── Easing / clamp ──────────────────────────────────────────────────
+  function easeOutBack(p) { const c1=1.70158,c3=c1+1; return 1+c3*Math.pow(p-1,3)+c1*Math.pow(p-1,2); }
+  function easeInOut(p) { return p<0.5 ? 2*p*p : 1-Math.pow(-2*p+2,2)/2; }
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  // ── LaTeX element registry (identical to math-latex-explainer.js) ───
+  const els = {};
+  function renderLatex(el, latex) {
+    try { window.katex.render(String(latex), el, { throwOnError: false, displayMode: false }); }
+    catch (e) { el.textContent = String(latex); }
+  }
+  function makeEl(cmd) {
+    const el = document.createElement('div');
+    el.className = 'math-el';
+    el.style.left = cmd.x + 'px'; el.style.top = clampY(cmd.y) + 'px';
+    el.style.fontSize = (cmd.size || DEFAULT_SIZE) + 'px';
+    el.style.color = cmd.color || theme.text;
+    mathLayer.appendChild(el);
+    renderLatex(el, cmd.latex !== undefined ? cmd.latex : cmd.text);
+    const rec = { el, x: cmd.x, y: clampY(cmd.y), size: cmd.size||DEFAULT_SIZE, color: cmd.color||theme.text,
+      state:'entering', animStart:null, animDur:cmd.duration||0.42,
+      fromX:cmd.x, fromY:clampY(cmd.y), toX:cmd.x, toY:clampY(cmd.y) };
+    els[cmd.id] = rec;
+    return rec;
+  }
+
+  // ── 2D shape registry (rect/triangle/circle/polygon/point/vector/arc) ─
+  const shapes = {};
+  const bars = {};
+
+  function makeBar(cmd) {
+    const x = cmd.x, y = clampY(cmd.y), w = cmd.w, h = cmd.h || 60;
+    const track = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    track.setAttribute('x', x); track.setAttribute('y', y);
+    track.setAttribute('width', w); track.setAttribute('height', h);
+    track.setAttribute('rx', h / 2);
+    track.setAttribute('fill', 'none');
+    track.setAttribute('stroke', cmd.trackColor || 'rgba(255,255,255,0.25)');
+    track.setAttribute('stroke-width', 4);
+    shapeLayer.appendChild(track);
+
+    const fill = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    fill.setAttribute('x', x); fill.setAttribute('y', y);
+    fill.setAttribute('width', 0); fill.setAttribute('height', h);
+    fill.setAttribute('rx', h / 2);
+    fill.setAttribute('fill', cmd.color || theme.accent);
+    shapeLayer.appendChild(fill);
+
+    if (cmd.label) {
+      const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      txt.setAttribute('x', x); txt.setAttribute('y', y - 18);
+      txt.setAttribute('fill', cmd.color || theme.text);
+      txt.setAttribute('font-size', '34'); txt.setAttribute('font-family', 'Arial, sans-serif');
+      txt.textContent = cmd.label;
+      shapeLayer.appendChild(txt);
+    }
+
+    bars[cmd.id] = {
+      fill, x, y, w, h, target: cmd.target !== undefined ? cmd.target : 1,
+      animStart: null, animDur: cmd.duration || 1.5,
+    };
+    return bars[cmd.id];
+  }
+
+  function updateBars(t) {
+    Object.values(bars).forEach((b) => {
+      if (b.animStart === null) return;
+      const p = clamp01((t - b.animStart) / b.animDur);
+      const w = b.w * b.target * easeInOut(p);
+      b.fill.setAttribute('width', w);
+    });
+  }
+
+  function polyLen(pts, closed) {
+    let total = 0;
+    const n = closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < n; i++) {
+      const [x1,y1] = pts[i], [x2,y2] = pts[(i+1) % pts.length];
+      total += Math.hypot(x2-x1, y2-y1);
+    }
+    return total;
+  }
+
+  function polarToXY(cx, cy, r, deg) {
+    const rad = (deg - 90) * Math.PI / 180; // 0deg = up, matches protractor convention
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+  }
+
+  function makeShape(cmd) {
+    let el, length;
+    const stroke = cmd.stroke || theme.accent;
+    const sw = cmd.strokeWidth || 6;
+
+    if (cmd.shapeType === 'rect') {
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      el.setAttribute('x', cmd.x); el.setAttribute('y', clampY(cmd.y));
+      el.setAttribute('width', cmd.w); el.setAttribute('height', cmd.h);
+      length = 2 * (cmd.w + cmd.h);
+    } else if (cmd.shapeType === 'triangle' || cmd.shapeType === 'polygon') {
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      const pts = cmd.points.map((p) => [p[0], clampY(p[1])]);
+      el.setAttribute('points', pts.map((p) => p.join(',')).join(' '));
+      length = polyLen(pts, true);
+    } else if (cmd.shapeType === 'circle') {
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      el.setAttribute('cx', cmd.cx); el.setAttribute('cy', clampY(cmd.cy)); el.setAttribute('r', cmd.r);
+      length = 2 * Math.PI * cmd.r;
+    } else if (cmd.shapeType === 'segment') {
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      const [[x1,y1],[x2,y2]] = cmd.points.map((p) => [p[0], clampY(p[1])]);
+      el.setAttribute('x1', x1); el.setAttribute('y1', y1);
+      el.setAttribute('x2', x2); el.setAttribute('y2', y2);
+      el.setAttribute('stroke-linecap', 'round');
+      length = Math.hypot(x2-x1, y2-y1);
+    } else if (cmd.shapeType === 'rightAngle') {
+      const norm = (v) => { const m = Math.hypot(v[0], v[1]) || 1; return [v[0]/m, v[1]/m]; };
+      const vx = cmd.vertex[0], vy = clampY(cmd.vertex[1]);
+      const size = cmd.size || 26;
+      const d1 = norm(cmd.dir1), d2 = norm(cmd.dir2);
+      const p1 = [vx + d1[0]*size, vy + d1[1]*size];
+      const corner = [vx + d1[0]*size + d2[0]*size, vy + d1[1]*size + d2[1]*size];
+      const p2 = [vx + d2[0]*size, vy + d2[1]*size];
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      el.setAttribute('points', `${p1[0]},${p1[1]} ${corner[0]},${corner[1]} ${p2[0]},${p2[1]}`);
+      el.setAttribute('stroke-linecap', 'round');
+      length = Math.hypot(corner[0]-p1[0], corner[1]-p1[1]) + Math.hypot(p2[0]-corner[0], p2[1]-corner[1]);
+    } else if (cmd.shapeType === 'tick') {
+      return makeTick(cmd, stroke, sw);
+    } else if (cmd.shapeType === 'point') {
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      const r = cmd.r || 8;
+      el.setAttribute('cx', cmd.cx); el.setAttribute('cy', clampY(cmd.cy)); el.setAttribute('r', r);
+      el.setAttribute('fill', stroke); el.setAttribute('stroke', 'none');
+      length = 2 * Math.PI * r;
+      // filled dot: skip the dash-trace treatment, just pop it in
+      shapeLayer.appendChild(el);
+      shapes[cmd.id] = { el, length: 0, state: 'popping', animStart: null,
+        animDur: cmd.duration || 0.35, stroke, fillAfter: false, fillColor: stroke, opacity: 1, isDot: true };
+      return shapes[cmd.id];
+    } else if (cmd.shapeType === 'vector') {
+      const [[x1,y1],[x2,y2]] = cmd.points.map((p) => [p[0], clampY(p[1])]);
+      const ang = Math.atan2(y2-y1, x2-x1);
+      const ah = cmd.arrowSize || 22;
+      const wing = 0.5;
+      const p1 = [x2 - ah*Math.cos(ang-wing), y2 - ah*Math.sin(ang-wing)];
+      const p2 = [x2 - ah*Math.cos(ang+wing), y2 - ah*Math.sin(ang+wing)];
+      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.setAttribute('x1', x1); line.setAttribute('y1', y1);
+      line.setAttribute('x2', x2); line.setAttribute('y2', y2);
+      const head = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      head.setAttribute('points', `${x2},${y2} ${p1[0]},${p1[1]} ${p2[0]},${p2[1]}`);
+      head.setAttribute('fill', stroke);
+      g.appendChild(line); g.appendChild(head);
+      line.setAttribute('stroke', stroke); line.setAttribute('stroke-width', sw); line.setAttribute('stroke-linecap','round');
+      length = Math.hypot(x2-x1, y2-y1);
+      line.setAttribute('stroke-dasharray', length); line.setAttribute('stroke-dashoffset', length);
+      head.style.opacity = 0;
+      shapeLayer.appendChild(g);
+      shapes[cmd.id] = { el: line, headEl: head, length, state: 'drawing', animStart: null,
+        animDur: cmd.duration || 0.6, stroke, fillAfter: false, fillColor: stroke, opacity: 1, isVector: true };
+      return shapes[cmd.id];
+    } else if (cmd.shapeType === 'arc') {
+      const cx = cmd.cx, cy = clampY(cmd.cy), r = cmd.r;
+      const a0 = cmd.startAngle || 0, a1 = cmd.endAngle !== undefined ? cmd.endAngle : 90;
+      const [sx, sy] = polarToXY(cx, cy, r, a0);
+      const [ex, ey] = polarToXY(cx, cy, r, a1);
+      const largeArc = Math.abs(a1 - a0) > 180 ? 1 : 0;
+      const sweep = a1 > a0 ? 1 : 0;
+      let d = `M ${sx} ${sy} A ${r} ${r} 0 ${largeArc} ${sweep} ${ex} ${ey}`;
+      if (cmd.wedge) d = `M ${cx} ${cy} L ${sx} ${sy} A ${r} ${r} 0 ${largeArc} ${sweep} ${ex} ${ey} Z`;
+      el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      el.setAttribute('d', d);
+      length = (Math.abs(a1 - a0) * Math.PI / 180) * r + (cmd.wedge ? 2 * r : 0);
+    } else {
+      return null;
+    }
+
+    el.setAttribute('fill', 'none');
+    el.setAttribute('stroke', stroke);
+    el.setAttribute('stroke-width', sw);
+    el.setAttribute('stroke-linejoin', 'round');
+    el.setAttribute('stroke-dasharray', length);
+    el.setAttribute('stroke-dashoffset', length);
+    shapeLayer.appendChild(el);
+
+    shapes[cmd.id] = {
+      el, length, state: 'drawing', animStart: null, animDur: cmd.duration || 0.9,
+      stroke, fillAfter: !!cmd.fillAfter, fillColor: cmd.fillColor || stroke, opacity: 1,
+    };
+    return shapes[cmd.id];
+  }
+
+  // ── tick marks — equal-side (mode:'segment', default) or equal-angle
+  // (mode:'angle') marks. Multiple short strokes sharing one id, so
+  // erase/highlight/fadeGroup can target the whole set at once.
+  //   segment mode: points:[[x1,y1],[x2,y2]], count, length, spacing,
+  //                 position (0..1 along the segment, default 0.5)
+  //   angle mode:   cx, cy, angle (deg, 0=up/90=right, protractor conv.),
+  //                 radius, count, length, spacing (radial gap per mark)
+  function makeTick(cmd, stroke, sw) {
+    const count = cmd.count || 1;
+    const len = cmd.length || 26;
+    const gap = cmd.spacing || 12;
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    const strokes = [];
+    let originX, originY;
+
+    function addStroke(cx, cy, dx, dy) {
+      const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      l.setAttribute('x1', cx - dx*len/2); l.setAttribute('y1', cy - dy*len/2);
+      l.setAttribute('x2', cx + dx*len/2); l.setAttribute('y2', cy + dy*len/2);
+      l.setAttribute('stroke', stroke); l.setAttribute('stroke-width', sw);
+      l.setAttribute('stroke-linecap', 'round');
+      g.appendChild(l);
+      strokes.push(l);
+    }
+
+    if (cmd.mode === 'angle') {
+      const vx = cmd.cx, vy = clampY(cmd.cy);
+      const rad = ((cmd.angle || 0) - 90) * Math.PI / 180;
+      const ux = Math.cos(rad), uy = Math.sin(rad);   // radial direction
+      const tx = -uy, ty = ux;                        // tangential (tick orientation)
+      const baseR = cmd.radius || 50;
+      const midR = baseR + ((count - 1) * gap) / 2;
+      originX = vx + ux*midR; originY = vy + uy*midR;
+      for (let i = 0; i < count; i++) {
+        const r = baseR + i*gap;
+        addStroke(vx + ux*r, vy + uy*r, tx, ty);
+      }
+    } else {
+      const [[x1,y1],[x2,y2]] = cmd.points.map((p) => [p[0], clampY(p[1])]);
+      const dx = x2-x1, dy = y2-y1, segLen = Math.hypot(dx, dy) || 1;
+      const ux = dx/segLen, uy = dy/segLen;            // along the segment
+      const px = -uy, py = ux;                         // perpendicular (tick orientation)
+      const pos = cmd.position !== undefined ? cmd.position : 0.5;
+      const mx = x1 + dx*pos, my = y1 + dy*pos;
+      originX = mx; originY = my;
+      for (let i = 0; i < count; i++) {
+        const off = (i - (count-1)/2) * gap;
+        addStroke(mx + ux*off, my + uy*off, px, py);
+      }
+    }
+
+    shapeLayer.appendChild(g);
+    shapes[cmd.id] = {
+      el: g, strokes, length: 0, state: 'popping', animStart: null,
+      animDur: cmd.duration || 0.35, stroke, fillAfter: false, fillColor: stroke,
+      opacity: 1, isTick: true, originX, originY,
+    };
+    return shapes[cmd.id];
+  }
+
+  // ── 2D axes + plotting ────────────────────────────────────────────────
+  const axesReg = {};  // id -> { toPx(xData,yData) -> [px,py], box:{x,y,w,h} }
+
+  function makeAxes(cmd) {
+    const x = cmd.x, y = clampY(cmd.y), w = cmd.w, h = cmd.h;
+    const xMin = cmd.xMin, xMax = cmd.xMax, yMin = cmd.yMin, yMax = cmd.yMax;
+    const color = cmd.color || theme.muted;
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('opacity', '0');
+
+    const toPx = (dx, dy) => [
+      x + ((dx - xMin) / (xMax - xMin)) * w,
+      y + h - ((dy - yMin) / (yMax - yMin)) * h,
+    ];
+
+    if (cmd.showGrid) {
+      const xStep = cmd.xStep || (xMax - xMin) / 10, yStep = cmd.yStep || (yMax - yMin) / 10;
+      for (let gx = xMin; gx <= xMax + 1e-9; gx += xStep) {
+        const [px] = toPx(gx, yMin);
+        const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        l.setAttribute('x1', px); l.setAttribute('y1', y); l.setAttribute('x2', px); l.setAttribute('y2', y+h);
+        l.setAttribute('stroke', 'rgba(255,255,255,0.08)'); l.setAttribute('stroke-width', 2);
+        g.appendChild(l);
+      }
+      for (let gy = yMin; gy <= yMax + 1e-9; gy += yStep) {
+        const [,py] = toPx(xMin, gy);
+        const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        l.setAttribute('x1', x); l.setAttribute('y1', py); l.setAttribute('x2', x+w); l.setAttribute('y2', py);
+        l.setAttribute('stroke', 'rgba(255,255,255,0.08)'); l.setAttribute('stroke-width', 2);
+        g.appendChild(l);
+      }
+    }
+
+    // axis lines (x=0 / y=0 if in range, else box edges)
+    const [ox, oy] = toPx(Math.max(xMin, Math.min(0, xMax)), Math.max(yMin, Math.min(0, yMax)));
+    const xline = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    xline.setAttribute('x1', x); xline.setAttribute('y1', oy); xline.setAttribute('x2', x+w); xline.setAttribute('y2', oy);
+    xline.setAttribute('stroke', color); xline.setAttribute('stroke-width', 4);
+    const yline = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    yline.setAttribute('x1', ox); yline.setAttribute('y1', y); yline.setAttribute('x2', ox); yline.setAttribute('y2', y+h);
+    yline.setAttribute('stroke', color); yline.setAttribute('stroke-width', 4);
+    g.appendChild(xline); g.appendChild(yline);
+
+    if (cmd.labelX) {
+      const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      t.setAttribute('x', x+w-10); t.setAttribute('y', oy-14); t.setAttribute('text-anchor','end');
+      t.setAttribute('fill', color); t.setAttribute('font-size','30'); t.setAttribute('font-family','Arial, sans-serif');
+      t.textContent = cmd.labelX; g.appendChild(t);
+    }
+    if (cmd.labelY) {
+      const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      t.setAttribute('x', ox+14); t.setAttribute('y', y+26); t.setAttribute('fill', color);
+      t.setAttribute('font-size','30'); t.setAttribute('font-family','Arial, sans-serif');
+      t.textContent = cmd.labelY; g.appendChild(t);
+    }
+
+    graphLayer.appendChild(g);
+    axesReg[cmd.id] = { toPx, box:{x,y,w,h}, g };
+    shapes[cmd.id] = { el: g, length: 0, state: 'fading', animStart: null,
+      animDur: cmd.duration || 0.6, opacity: 0, isFadeOnly: true };
+    return shapes[cmd.id];
+  }
+
+  function makePlot(cmd) {
+    const ax = axesReg[cmd.axesId]; if (!ax) return null;
+    const n = cmd.samples || 120;
+    let pts;
+    if (Array.isArray(cmd.points)) {
+      pts = cmd.points.map(([dx,dy]) => ax.toPx(dx, dy));
+    } else if (cmd.fn) {
+      // trusted-config expression evaluator — same trust boundary as the
+      // rest of DATA. Do not feed this untrusted/user text.
+      let f;
+      try { f = new Function('x', 'with (Math) { return (' + cmd.fn + '); }'); }
+      catch (e) { return null; }
+      const { xMin, xMax } = axesFor(cmd.axesId);
+      pts = [];
+      for (let i = 0; i <= n; i++) {
+        const dx = xMin + (xMax - xMin) * (i / n);
+        let dy; try { dy = f(dx); } catch (e) { continue; }
+        if (typeof dy === 'number' && isFinite(dy)) pts.push(ax.toPx(dx, dy));
+      }
+    } else { return null; }
+
+    const d = pts.map((p,i) => (i===0?'M':'L') + p[0] + ' ' + p[1]).join(' ');
+    const el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    el.setAttribute('d', d);
+    el.setAttribute('fill', 'none');
+    el.setAttribute('stroke', cmd.stroke || theme.accent);
+    el.setAttribute('stroke-width', cmd.strokeWidth || 6);
+    el.setAttribute('stroke-linecap', 'round'); el.setAttribute('stroke-linejoin', 'round');
+    const length = polyLen(pts, false);
+    el.setAttribute('stroke-dasharray', length);
+    el.setAttribute('stroke-dashoffset', length);
+    graphLayer.appendChild(el);
+    shapes[cmd.id] = { el, length, state: 'drawing', animStart: null,
+      animDur: cmd.duration || 1.4, stroke: cmd.stroke || theme.accent, opacity: 1 };
+    return shapes[cmd.id];
+  }
+
+  // remembers xMin/xMax per axesId for fn sampling
+  const axesRange = {};
+  function axesFor(id) { return axesRange[id] || { xMin: -10, xMax: 10 }; }
+
+  function makeGraphPoint(cmd) {
+    const ax = axesReg[cmd.axesId]; if (!ax) return null;
+    const [px, py] = ax.toPx(cmd.x, cmd.y);
+    const r = cmd.r || 9;
+    const el = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    el.setAttribute('cx', px); el.setAttribute('cy', py); el.setAttribute('r', 0);
+    el.setAttribute('fill', cmd.color || theme.accent);
+    graphLayer.appendChild(el);
+    shapes[cmd.id] = { el, length: 0, state: 'growing', animStart: null,
+      animDur: cmd.duration || 0.35, targetR: r, opacity: 1 };
+    return shapes[cmd.id];
+  }
+
+  // ── Pure-JS 3D layer (no WebGL, no three.js, no CDN) ────────────────
+  // Headless Chromium in most CI runners launches with --disable-gpu, which
+  // kills WebGL context creation outright — a WebGLRenderer silently fails
+  // to produce anything in that environment. This does the same job with
+  // plain vector math + SVG polygons: build vertices/faces for each solid,
+  // rotate/translate/project them by hand every frame, backface-cull, sort
+  // the whole scene's faces back-to-front (painter's algorithm), and draw.
+  // Same command interface as before (shape3d/label3d/camera unchanged) —
+  // nothing in a config that already targets those commands needs to change.
+  const solid3dLayer = document.getElementById('solid3d-layer');
+  const shapes3D = {};   // id -> { faces, position, rotation, scale, color, wireframe, ... }
+  const pinned3D = [];   // labels tracking a 3D anchor: { rec, anchorFn, offset }
+  const cameraMoves = []; // { animStart, animDur, fromPos, toPos, fromLook, toLook }
+  const camState = { pos: [6,5,9], lookAt: [0,0,0] };
+
+  // ── vector helpers (plain [x,y,z] arrays, no matrix classes needed) ──
+  const v3 = {
+    sub: (a,b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]],
+    add: (a,b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]],
+    scale: (a,s) => [a[0]*s, a[1]*s, a[2]*s],
+    dot: (a,b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2],
+    cross: (a,b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]],
+    len: (a) => Math.hypot(a[0], a[1], a[2]),
+    norm: (a) => { const l = v3.len(a) || 1; return [a[0]/l, a[1]/l, a[2]/l]; },
+    lerp: (a,b,t) => [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t],
+  };
+
+  function rotateVertex(p, rot) {
+    let [x,y,z] = p;
+    if (rot[0]) { const c=Math.cos(rot[0]), s=Math.sin(rot[0]); [y,z] = [y*c - z*s, y*s + z*c]; }
+    if (rot[1]) { const c=Math.cos(rot[1]), s=Math.sin(rot[1]); [x,z] = [x*c + z*s, -x*s + z*c]; }
+    if (rot[2]) { const c=Math.cos(rot[2]), s=Math.sin(rot[2]); [x,y] = [x*c - y*s, x*s + y*c]; }
+    return [x,y,z];
+  }
+
+  function makeCameraBasis() {
+    const pos = camState.pos, look = camState.lookAt;
+    const f = v3.norm(v3.sub(look, pos));
+    const worldUp = Math.abs(f[1]) > 0.98 ? [0,0,1] : [0,1,0];
+    const r = v3.norm(v3.cross(f, worldUp));
+    const u = v3.cross(r, f);
+    return { pos, f, r, u, tanHalfFov: Math.tan((45 * Math.PI/180) / 2), aspect: W / H };
+  }
+
+  function projectPoint(cam, p) {
+    const rel = v3.sub(p, cam.pos);
+    const z = v3.dot(rel, cam.f);
+    if (z <= 0.05) return null; // behind/at the camera
+    const x = v3.dot(rel, cam.r) / (z * cam.tanHalfFov * cam.aspect);
+    const y = v3.dot(rel, cam.u) / (z * cam.tanHalfFov);
+    return { sx: (x*0.5+0.5) * W, sy: (1 - (y*0.5+0.5)) * H, depth: z };
+  }
+
+  // ── procedural solids: each returns { verts:[[x,y,z],...], faces:[{idx:[...], normal:[x,y,z]}] }
+  function faceNormal(a, b, c) { return v3.norm(v3.cross(v3.sub(b,a), v3.sub(c,a))); }
+  function buildFaces(verts, idxList) {
+    return idxList.map((idx) => ({ idx, normal: faceNormal(verts[idx[0]], verts[idx[1]], verts[idx[2]]) }));
+  }
+
+  function geomBox(size) {
+    let w,h,d;
+    if (Array.isArray(size)) [w,h,d] = size;
+    else { const s = (typeof size === 'number') ? size : (size && size.side) || 2; w=h=d=s; }
+    const x=w/2, y=h/2, z=d/2;
+    const verts = [[-x,-y,-z],[x,-y,-z],[x,y,-z],[-x,y,-z],[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]];
+    const idx = [[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[3,2,6,7],[4,5,1,0]];
+    return { verts, faces: buildFaces(verts, idx) };
+  }
+
+  function geomPlane(size) {
+    const o = (typeof size === 'object' && size) || {};
+    const w = o.width !== undefined ? o.width : (Array.isArray(size)?size[0]:3);
+    const h = o.height !== undefined ? o.height : (Array.isArray(size)?size[1]:3);
+    const verts = [[-w/2,-h/2,0],[w/2,-h/2,0],[w/2,h/2,0],[-w/2,h/2,0]];
+    return { verts, faces: buildFaces(verts, [[0,1,2,3],[3,2,1,0]]), doubleSided: true };
+  }
+
+  function geomCylinderLike(o, segments, topR, botR, height) {
+    const verts = [], sideFaces = [];
+    const topY = height/2, botY = -height/2;
+    for (let i = 0; i < segments; i++) {
+      const a = (i/segments) * Math.PI * 2;
+      verts.push([Math.cos(a)*topR, topY, Math.sin(a)*topR]);      // 0..segments-1: top ring
+    }
+    for (let i = 0; i < segments; i++) {
+      const a = (i/segments) * Math.PI * 2;
+      verts.push([Math.cos(a)*botR, botY, Math.sin(a)*botR]);      // segments..2*segments-1: bottom ring
+    }
+    const topCenter = verts.length; verts.push([0, topY, 0]);
+    const botCenter = verts.length; verts.push([0, botY, 0]);
+    const idx = [];
+    for (let i = 0; i < segments; i++) {
+      const n = (i+1) % segments;
+      if (topR > 0.0001) idx.push([i, n, segments+n, segments+i]);   // side quad
+      else idx.push([segments+n, segments+i, i]);                    // degenerate top -> triangle
+      idx.push([topCenter, i, n]);                                   // top cap triangle
+      idx.push([botCenter, segments+n, segments+i]);                 // bottom cap triangle
+    }
+    return { verts, faces: buildFaces(verts, idx) };
+  }
+
+  function geomSphere(radius, latSeg, lonSeg) {
+    const verts = [];
+    for (let la = 0; la <= latSeg; la++) {
+      const theta = (la/latSeg) * Math.PI; // 0..PI
+      for (let lo = 0; lo <= lonSeg; lo++) {
+        const phi = (lo/lonSeg) * Math.PI * 2;
+        verts.push([
+          radius * Math.sin(theta) * Math.cos(phi),
+          radius * Math.cos(theta),
+          radius * Math.sin(theta) * Math.sin(phi),
+        ]);
+      }
+    }
+    const idx = [];
+    const stride = lonSeg + 1;
+    for (let la = 0; la < latSeg; la++) {
+      for (let lo = 0; lo < lonSeg; lo++) {
+        const a = la*stride + lo, b = a+1, c = a+stride, d = c+1;
+        idx.push([a, b, d, c]);
+      }
+    }
+    return { verts, faces: buildFaces(verts, idx) };
+  }
+
+  function buildGeometry(cmd) {
+    const s = cmd.size;
+    switch (cmd.solidType) {
+      case 'box': case 'cube': return geomBox(s !== undefined ? s : 2);
+      case 'sphere': {
+        const r = (typeof s === 'number') ? s : (s && s.radius) || 1.5;
+        return geomSphere(r, 12, 20);
+      }
+      case 'cylinder': {
+        const o = (typeof s === 'object' && s) || {};
+        const rt = o.radiusTop !== undefined ? o.radiusTop : (o.radius !== undefined ? o.radius : (typeof s==='number'?s:1.2));
+        const rb = o.radiusBottom !== undefined ? o.radiusBottom : rt;
+        const ht = o.height !== undefined ? o.height : 3;
+        return geomCylinderLike(o, 28, rt, rb, ht);
+      }
+      case 'cone': {
+        const o = (typeof s === 'object' && s) || {};
+        const r = o.radius !== undefined ? o.radius : (typeof s==='number'?s:1.4);
+        const ht = o.height !== undefined ? o.height : 3;
+        return geomCylinderLike(o, 28, 0, r, ht);
+      }
+      case 'pyramid': {
+        const o = (typeof s === 'object' && s) || {};
+        const r = o.radius !== undefined ? o.radius : (typeof s==='number'?s:1.6);
+        const ht = o.height !== undefined ? o.height : 3;
+        return geomCylinderLike(o, 4, 0, r, ht);   // 4-sided cone == square pyramid
+      }
+      case 'plane': return geomPlane(s || {});
+      default: return geomBox(2);
+    }
+  }
+
+  function shadeColor(hex, factor) {
+    // factor: 0 (black) .. 1 (original) .. >1 (lighter)
+    const c = hex.replace('#','');
+    const r = parseInt(c.substring(0,2),16), g = parseInt(c.substring(2,4),16), b = parseInt(c.substring(4,6),16);
+    const f = (ch) => Math.max(0, Math.min(255, Math.round(ch * factor)));
+    return `rgb(${f(r)},${f(g)},${f(b)})`;
+  }
+
+  function makeShape3D(cmd) {
+    const geo = buildGeometry(cmd);
+    const targetOpacity = cmd.opacity !== undefined ? cmd.opacity : 1;
+    shapes3D[cmd.id] = {
+      geo, position: cmd.position || [0,0,0], rotation: (cmd.rotation || [0,0,0]).slice(),
+      color: cmd.color || theme.accent, wireframe: !!cmd.wireframe,
+      state: 'revealing', animStart: null, animDur: cmd.duration || 0.8,
+      targetOpacity, opacity: 0, scale: 0.001, spin: cmd.spin || null,
+    };
+    return shapes3D[cmd.id];
+  }
+
+  function makeLabel3D(cmd) {
+    const rec = makeEl(Object.assign({}, cmd, { x: 0, y: 0 }));
+    let anchorFn;
+    if (typeof cmd.anchor === 'string') {
+      anchorFn = () => { const s = shapes3D[cmd.anchor]; return s ? s.position : [0,0,0]; };
+    } else {
+      const p = cmd.anchor || [0,0,0];
+      anchorFn = () => p;
+    }
+    pinned3D.push({ rec, anchorFn, offset: cmd.offset || [0,0] });
+    return rec;
+  }
+
+  function makeCameraMove(cmd) {
+    const toPos = cmd.position || camState.pos.slice();
+    const toLook = cmd.lookAt || camState.lookAt.slice();
+    cameraMoves.push({
+      animStart: null, animDur: cmd.duration || 1.2,
+      fromPos: camState.pos.slice(), toPos,
+      fromLook: camState.lookAt.slice(), toLook,
+    });
+    return cameraMoves[cameraMoves.length - 1];
+  }
+
+  const LIGHT_DIR = v3.norm([0.45, 0.85, 0.35]);
+
+  function updateShapes3D(t, dt) {
+    Object.values(shapes3D).forEach((sh) => {
+      if (sh.state === 'revealing' && sh.animStart !== null) {
+        const p = clamp01((t - sh.animStart) / sh.animDur);
+        sh.scale = Math.max(0.001, easeOutBack(p));
+        sh.opacity = clamp01(p * 1.3) * sh.targetOpacity;
+        if (p >= 1) { sh.state = 'idle'; sh.scale = 1; sh.opacity = sh.targetOpacity; }
+      } else if (sh.state === 'erasing' && sh.animStart !== null) {
+        const p = clamp01((t - sh.animStart) / sh.animDur);
+        sh.scale = Math.max(0.001, 1 - p);
+        sh.opacity = sh.targetOpacity * (1 - p);
+        if (p >= 1) { sh.state = 'gone'; sh.visible = false; }
+      }
+      if (sh.spin && (sh.state === 'idle' || sh.state === 'revealing')) {
+        sh.rotation[0] += (sh.spin.x || 0) * dt;
+        sh.rotation[1] += (sh.spin.y || 0) * dt;
+        sh.rotation[2] += (sh.spin.z || 0) * dt;
+      }
+      if (sh.fadeTarget !== undefined) {
+        const p = clamp01((t - sh.fadeStart) / sh.fadeDur);
+        const op = sh.fadeFrom + (sh.fadeTarget - sh.fadeFrom) * easeInOut(p);
+        if (sh.state !== 'revealing' && sh.state !== 'erasing') sh.opacity = op * sh.targetOpacity;
+      }
+    });
+
+    cameraMoves.forEach((m) => {
+      if (m.animStart === null) return;
+      const p = clamp01((t - m.animStart) / m.animDur), e = easeInOut(p);
+      camState.pos = v3.lerp(m.fromPos, m.toPos, e);
+      camState.lookAt = v3.lerp(m.fromLook, m.toLook, e);
+    });
+
+    const cam = makeCameraBasis();
+
+    pinned3D.forEach((pin) => {
+      const world = anchorWorldPos(pin);
+      const proj = projectPoint(cam, world);
+      if (!proj) return;
+      pin.rec.x = proj.sx + (pin.offset[0]||0);
+      pin.rec.y = clampY(proj.sy + (pin.offset[1]||0));
+      pin.rec.el.style.left = pin.rec.x + 'px';
+      pin.rec.el.style.top = pin.rec.y + 'px';
+    });
+
+    renderSolids(cam);
+  }
+
+  function anchorWorldPos(pin) {
+    const p = pin.anchorFn();
+    return Array.isArray(p) ? p : [0,0,0];
+  }
+
+  function renderSolids(cam) {
+    // Rebuild every frame — same immediate-mode pattern updateFx() already
+    // uses for the 2D fx layer. Correct occlusion needs one global
+    // back-to-front sort across every visible object's faces.
+    const drawFaces = [];
+    Object.values(shapes3D).forEach((sh) => {
+      if (sh.state === 'gone' || sh.opacity <= 0.001) return;
+      const worldVerts = sh.geo.verts.map((p) => v3.add(rotateVertex(v3.scale(p, sh.scale), sh.rotation), sh.position));
+      sh.geo.faces.forEach((face) => {
+        const wn = rotateVertex(face.normal, sh.rotation);
+        const centroid = face.idx.reduce((acc, i) => v3.add(acc, worldVerts[i]), [0,0,0]).map((c) => c / face.idx.length);
+        const toCam = v3.norm(v3.sub(cam.pos, centroid));
+        if (!sh.geo.doubleSided && v3.dot(wn, toCam) <= 0) return; // backface cull
+        const pts = face.idx.map((i) => projectPoint(cam, worldVerts[i]));
+        if (pts.some((p) => !p)) return; // clipped behind camera
+        const depth = pts.reduce((a,p) => a + p.depth, 0) / pts.length;
+        const brightness = 0.45 + 0.55 * Math.max(0, v3.dot(wn, LIGHT_DIR));
+        drawFaces.push({ pts, depth, color: sh.color, brightness, opacity: sh.opacity, wireframe: sh.wireframe });
+      });
+    });
+
+    drawFaces.sort((a, b) => b.depth - a.depth); // far first, near last (painter's algorithm)
+
+    solid3dLayer.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    drawFaces.forEach((f) => {
+      const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      poly.setAttribute('points', f.pts.map((p) => p.sx + ',' + p.sy).join(' '));
+      if (f.wireframe) {
+        poly.setAttribute('fill', 'none');
+        poly.setAttribute('stroke', f.color);
+        poly.setAttribute('stroke-width', 2);
+        poly.setAttribute('stroke-opacity', String(f.opacity));
+      } else {
+        poly.setAttribute('fill', shadeColor(f.color, f.brightness));
+        poly.setAttribute('fill-opacity', String(f.opacity));
+        poly.setAttribute('stroke', shadeColor(f.color, f.brightness * 0.75));
+        poly.setAttribute('stroke-width', 1);
+        poly.setAttribute('stroke-opacity', String(f.opacity));
+      }
+      frag.appendChild(poly);
+    });
+    solid3dLayer.appendChild(frag);
+  }
+
+  // top-level DATA.camera (not a command) sets the starting view
+  if (DATA.camera) {
+    if (DATA.camera.position) camState.pos = DATA.camera.position.slice();
+    if (DATA.camera.lookAt) camState.lookAt = DATA.camera.lookAt.slice();
+  }
+
+  // ── Trigger engine (identical pattern to math-latex-explainer.js) ───
+  const commands = Array.isArray(DATA.commands) ? DATA.commands.slice() : [];
+  const wordCounts = {}; const firedAt = {}; const firedFlag = new Set();
+  let lastWordStart = null, lastT = 0;
+
+  function normWord(w) { return String(w||'').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+  function triggerReady(cmd, t) {
+    const trg = cmd.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText); const occ = trg.occurrence || 1;
+      return wordCounts[want] === occ && cmd._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    if (trg.afterId !== undefined) {
+      const base = firedAt[trg.afterId];
+      return base !== undefined && t >= base + (trg.offset || 0);
+    }
+    return false;
+  }
+
+  function fire(cmd, t, tag) {
+    const key = cmd.id + '::' + commands.indexOf(cmd);
+    if (firedFlag.has(key)) return;
+    firedFlag.add(key);
+    firedAt[cmd.id] = t;
+    if (tag === 'fallback') console.log('[GeoGraph] fallback-fired:', cmd.id || cmd.type, 'at t=' + t.toFixed(2));
+    runAction(cmd, t);
+  }
+
+  function runAction(cmd, t) {
+    switch (cmd.type) {
+      case 'write': { const rec = makeEl(cmd); rec.animStart = t; break; }
+      case 'replace': { const rec = els[cmd.target]; if (!rec) return;
+        renderLatex(rec.el, cmd.latex); rec.state='entering'; rec.animStart=t; rec.animDur=cmd.duration||0.3; break; }
+      case 'moveTo': { const rec = els[cmd.target]; if (!rec) return;
+        rec.fromX=rec.x; rec.fromY=rec.y; rec.toX=cmd.x; rec.toY=clampY(cmd.y);
+        rec.state='moving'; rec.animStart=t; rec.animDur=cmd.duration||0.5; break; }
+      case 'erase': {
+        const rec = els[cmd.target];
+        if (rec) { rec.state='erasing'; rec.animStart=t; rec.animDur=cmd.duration||0.35; return; }
+        const sh = shapes[cmd.target];
+        if (sh) { sh.state='erasing'; sh.animStart=t; sh.animDur=cmd.duration||0.35; return; }
+        const s3 = shapes3D[cmd.target];
+        if (s3) { s3.state='erasing'; s3.animStart=t; s3.animDur=cmd.duration||0.35; }
+        break;
+      }
+      case 'highlight': { const rec = els[cmd.target]; if (!rec) return;
+        rec.state='highlighting'; rec.animStart=t; rec.animDur=cmd.holdSec||0.55; break; }
+      case 'circle': drawFx('circle', cmd, t); break;
+      case 'line':   drawFx('line', cmd, t); break;
+      case 'fadeGroup': {
+        (cmd.targets||[]).forEach((id) => {
+          const rec = els[id];
+          if (rec) { rec.fadeTarget = cmd.opacity!==undefined?cmd.opacity:0.28; rec.fadeStart=t;
+            rec.fadeDur=cmd.duration||0.4; rec.fadeFrom=parseFloat(rec.el.style.opacity||'1'); return; }
+          const sh = shapes[id];
+          if (sh) { sh.fadeTarget = cmd.opacity!==undefined?cmd.opacity:0.28; sh.fadeStart=t;
+            sh.fadeDur=cmd.duration||0.4; sh.fadeFrom=sh.opacity; return; }
+          const s3 = shapes3D[id];
+          if (s3) { s3.fadeTarget = cmd.opacity!==undefined?cmd.opacity:0.28; s3.fadeStart=t;
+            s3.fadeDur=cmd.duration||0.4; s3.fadeFrom=s3.opacity / (s3.targetOpacity||1); }
+        });
+        break;
+      }
+      case 'clearAll': {
+        Object.values(els).forEach((rec) => { rec.state='erasing'; rec.animStart=t; rec.animDur=cmd.duration||0.3; });
+        Object.values(shapes).forEach((sh) => { sh.state='erasing'; sh.animStart=t; sh.animDur=cmd.duration||0.3; });
+        Object.values(shapes3D).forEach((sh) => { sh.state='erasing'; sh.animStart=t; sh.animDur=cmd.duration||0.3; });
+        break;
+      }
+      case 'shape': { makeShape(cmd).animStart = t; break; }
+      case 'progress': { makeBar(cmd).animStart = t; break; }
+      case 'axes': {
+        if (cmd.xMin !== undefined) axesRange[cmd.id] = { xMin: cmd.xMin, xMax: cmd.xMax };
+        const s = makeAxes(cmd); s.animStart = t; break;
+      }
+      case 'plot': { const s = makePlot(cmd); if (s) s.animStart = t; break; }
+      case 'graphPoint': { const s = makeGraphPoint(cmd); if (s) s.animStart = t; break; }
+      case 'shape3d': { makeShape3D(cmd).animStart = t; break; }
+      case 'label3d': { const rec = makeLabel3D(cmd); rec.animStart = t; break; }
+      case 'camera': { makeCameraMove(cmd).animStart = t; break; }
+    }
+  }
+
+  const fxState = [];
+  function drawFx(kind, cmd, t) {
+    const rec = els[cmd.target]; if (!rec) return;
+    fxState.push({ kind, rec, start: t, dur: cmd.duration || 0.6, color: cmd.color || theme.accent });
+  }
+  function updateFx(t) {
+    fxLayer.innerHTML = '';
+    fxState.forEach((fx) => {
+      const p = clamp01((t - fx.start) / fx.dur); if (p <= 0) return;
+      const bx = fx.rec.x, by = fx.rec.y;
+      const w = fx.rec.el.offsetWidth || 120, h = fx.rec.el.offsetHeight || 80;
+      if (fx.kind === 'circle') {
+        const rx = w*0.72, ry = h*0.85;
+        const c = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+        c.setAttribute('cx', bx); c.setAttribute('cy', by); c.setAttribute('rx', rx); c.setAttribute('ry', ry);
+        c.setAttribute('fill', 'none'); c.setAttribute('stroke', fx.color);
+        c.setAttribute('stroke-width', 6); c.setAttribute('stroke-linecap', 'round');
+        const circ = 2*Math.PI*Math.max(rx,ry)*1.15;
+        c.setAttribute('stroke-dasharray', circ); c.setAttribute('stroke-dashoffset', circ*(1-easeInOut(p)));
+        fxLayer.appendChild(c);
+      } else if (fx.kind === 'line') {
+        const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        const x1=bx-w*0.6, y1=by+h*0.35, x2=bx+w*0.6, y2=by-h*0.35;
+        l.setAttribute('x1', x1); l.setAttribute('y1', y1);
+        l.setAttribute('x2', x1+(x2-x1)*easeInOut(p)); l.setAttribute('y2', y1+(y2-y1)*easeInOut(p));
+        l.setAttribute('stroke', fx.color); l.setAttribute('stroke-width', 7); l.setAttribute('stroke-linecap', 'round');
+        fxLayer.appendChild(l);
+      }
+    });
+  }
+
+  function updateElements(t) {
+    Object.values(els).forEach((rec) => {
+      if (rec.state === 'moving') {
+        const p = clamp01((t-rec.animStart)/rec.animDur), e = easeInOut(p);
+        rec.x = rec.fromX+(rec.toX-rec.fromX)*e; rec.y = rec.fromY+(rec.toY-rec.fromY)*e;
+        rec.el.style.left = rec.x+'px'; rec.el.style.top = rec.y+'px';
+        rec.el.style.transform = 'translate(-50%,-50%) scale(1)';
+        if (p >= 1) { rec.state='idle'; rec.x=rec.toX; rec.y=rec.toY; }
+      } else if (rec.state === 'entering') {
+        const p = clamp01((t-rec.animStart)/rec.animDur), scale = Math.max(0, easeOutBack(p));
+        rec.el.style.transform = `translate(-50%,-50%) scale(${scale})`;
+        rec.el.style.opacity = String(clamp01(p*1.4));
+        if (p >= 1) rec.state = 'idle';
+      } else if (rec.state === 'erasing') {
+        const p = clamp01((t-rec.animStart)/rec.animDur), scale = 1-p*0.4;
+        rec.el.style.transform = `translate(-50%,-50%) scale(${scale})`;
+        rec.el.style.opacity = String(1-p);
+        if (p >= 1) { rec.el.style.display = 'none'; rec.state = 'gone'; }
+      } else if (rec.state === 'highlighting') {
+        const p = clamp01((t-rec.animStart)/rec.animDur), glow = Math.sin(p*Math.PI)*26;
+        rec.el.style.filter = `drop-shadow(0 0 ${glow}px ${theme.glow})`;
+        rec.el.style.color = p < 0.85 ? theme.accent : rec.color;
+        if (p >= 1) { rec.state='idle'; rec.el.style.filter='none'; rec.el.style.color=rec.color; }
+      }
+      if (rec.fadeTarget !== undefined) {
+        const p = clamp01((t-rec.fadeStart)/rec.fadeDur);
+        const op = rec.fadeFrom+(rec.fadeTarget-rec.fadeFrom)*easeInOut(p);
+        if (rec.state !== 'entering' && rec.state !== 'erasing') rec.el.style.opacity = String(op);
+      }
+    });
+  }
+
+  // ── Per-frame 2D shape / axes / plot animation ─────────────────────
+  function updateShapes(t) {
+    Object.values(shapes).forEach((sh) => {
+      if (sh.isFadeOnly) {
+        if (sh.state === 'fading' && sh.animStart !== null) {
+          const p = clamp01((t - sh.animStart) / sh.animDur);
+          sh.el.setAttribute('opacity', String(p));
+          if (p >= 1) sh.state = 'idle';
+        } else if (sh.state === 'erasing') {
+          const p = clamp01((t - sh.animStart) / sh.animDur);
+          sh.el.setAttribute('opacity', String(1 - p));
+        }
+        return;
+      }
+      if (sh.state === 'popping' && sh.animStart !== null) {
+        const p = clamp01((t - sh.animStart) / sh.animDur), sc = easeOutBack(p);
+        const ox = sh.originX !== undefined ? sh.originX : sh.el.getAttribute('cx');
+        const oy = sh.originY !== undefined ? sh.originY : sh.el.getAttribute('cy');
+        sh.el.setAttribute('transform', `scale(${sc})`);
+        sh.el.setAttribute('transform-origin', ox + 'px ' + oy + 'px');
+        if (p >= 1) sh.state = 'idle';
+      } else if (sh.state === 'growing' && sh.animStart !== null) {
+        const p = clamp01((t - sh.animStart) / sh.animDur);
+        sh.el.setAttribute('r', String(sh.targetR * easeOutBack(p)));
+        if (p >= 1) sh.state = 'idle';
+      } else if (sh.state === 'drawing' && sh.animStart !== null) {
+        const p = clamp01((t - sh.animStart) / sh.animDur);
+        sh.el.setAttribute('stroke-dashoffset', sh.length * (1 - easeInOut(p)));
+        if (sh.isVector && sh.headEl) sh.headEl.style.opacity = p > 0.85 ? String((p-0.85)/0.15) : '0';
+        if (p >= 1) {
+          sh.state = 'idle';
+          if (sh.fillAfter) {
+            sh.el.setAttribute('fill', sh.fillColor);
+            sh.el.setAttribute('fill-opacity', '0.001');
+            sh._fillStart = t;
+          }
+        }
+      } else if (sh._fillStart !== undefined && t - sh._fillStart < 0.4) {
+        const p = clamp01((t - sh._fillStart) / 0.4);
+        sh.el.setAttribute('fill-opacity', String(0.28 * p));
+      } else if (sh.state === 'erasing' && sh.animStart !== null) {
+        const p = clamp01((t - sh.animStart) / sh.animDur);
+        if (sh.length > 0) sh.el.setAttribute('stroke-dashoffset', sh.length * p);
+        sh.opacity = 1 - p;
+        sh.el.setAttribute('opacity', String(sh.opacity));
+        if (sh.isVector && sh.headEl) sh.headEl.style.opacity = String(sh.opacity);
+        if (p >= 1) sh.state = 'gone';
+      }
+      if (sh.fadeTarget !== undefined) {
+        const p = clamp01((t - sh.fadeStart) / sh.fadeDur);
+        sh.opacity = sh.fadeFrom + (sh.fadeTarget - sh.fadeFrom) * easeInOut(p);
+        if (sh.state !== 'erasing') sh.el.setAttribute('opacity', String(sh.opacity));
+      }
+    });
+  }
+
+  // ── Main frame handler ───────────────────────────────────────────────
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+    const dt = Math.max(0, Math.min(0.25, t - lastT)); lastT = t;
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm] || 0) + 1;
+      commands.forEach((cmd) => { if (cmd.trigger && cmd.trigger.wordText !== undefined) cmd._wordArmed = true; });
+    }
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (firedFlag.has(key)) return;
+      if (triggerReady(cmd, t)) fire(cmd, t);
+    });
+    updateElements(t);
+    updateShapes(t);
+    updateBars(t);
+    updateFx(t);
+    updateShapes3D(t, dt);
+  });
+
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null || t < sceneDur - 0.15) return;
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (!firedFlag.has(key)) fire(cmd, t, 'fallback');
+    });
+  });
+
+  document.getElementById('ready-flag').setAttribute('data-ready', '1');
+  document.body.setAttribute('data-ready', '1');
+})();
+</script>
+</body>
+</html>

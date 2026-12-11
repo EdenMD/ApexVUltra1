@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000008;
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    font-family: 'Courier New', monospace;
+  }
+  canvas {
+    position: absolute;
+    top: 0; left: 0;
+    width: 1080px;
+    height: 1920px;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+canvas.width  = 1080;
+canvas.height = 1920;
+
+const W = 1080, H = 1920;
+const start = performance.now();
+
+// ── DNA strand configuration ──────────────────────────────────────────────
+const STRAND_COUNT  = 2;
+const RUNGS         = 38;
+const HELIX_R       = 180;
+const HELIX_SPEED   = 0.28;
+const HELIX_CX      = W / 2;
+const HELIX_STRIDE  = H / (RUNGS - 1);
+
+// Base pair colors — ATCG
+const BASE_COLORS = {
+  A: '#00ff88',
+  T: '#ff3b5c',
+  C: '#00cfff',
+  G: '#e8c84a',
+};
+const BASES = ['A','T','C','G'];
+const pairs = Array.from({length: RUNGS}, (_, i) => {
+  const b = BASES[i % 4];
+  return { left: b, right: BASES[(BASES.indexOf(b) + 2) % 4] };
+});
+
+// ── Break state ───────────────────────────────────────────────────────────
+// Each rung can be 'intact', 'cracking', or 'broken'
+const rungState = pairs.map(() => ({
+  phase:    'intact',
+  crackP:   0,
+  breakP:   0,
+  offsetX:  0,
+  offsetY:  0,
+  alpha:    1,
+  crackTime:0,
+}));
+
+// Sequence: start breaking from center outward at t=8s
+// Full break by t=18s
+const BREAK_START = 8000;   // ms
+const BREAK_WAVE  = 14000;  // ms — how long the wave takes
+
+// Floating particles after break
+const particles = [];
+
+function spawnParticle(x, y, color) {
+  particles.push({
+    x, y,
+    vx: (Math.random() - 0.5) * 8,
+    vy: (Math.random() - 0.5) * 6 - 2,
+    color,
+    alpha: 1,
+    size:  2 + Math.random() * 4,
+    life:  1,
+    decay: 0.008 + Math.random() * 0.012,
+  });
+}
+
+function easeInOut(p) {
+  return p < 0.5 ? 2*p*p : -1 + (4 - 2*p)*p;
+}
+
+function drawHelix(t) {
+  const now        = performance.now() - start;
+  const sinceBreak = Math.max(0, now - BREAK_START);
+
+  // Update rung break states
+  const midRung = Math.floor(RUNGS / 2);
+  rungState.forEach((rs, i) => {
+    const dist = Math.abs(i - midRung) / (RUNGS / 2); // 0=center, 1=edge
+    const breakDelay = dist * BREAK_WAVE;
+    const localTime  = Math.max(0, sinceBreak - breakDelay);
+
+    if (localTime > 0 && rs.phase === 'intact') {
+      rs.phase     = 'cracking';
+      rs.crackTime = now;
+    }
+    if (rs.phase === 'cracking') {
+      rs.crackP = Math.min(1, (now - rs.crackTime) / 800);
+      if (rs.crackP >= 1) {
+        rs.phase  = 'broken';
+        rs.breakP = 0;
+      }
+    }
+    if (rs.phase === 'broken') {
+      rs.breakP = Math.min(1, rs.breakP + 0.012);
+      rs.offsetX += (Math.random() - 0.5) * 0.8;
+      rs.offsetY += (Math.random() - 0.5) * 0.4;
+      rs.alpha   = Math.max(0, 1 - rs.breakP * 0.7);
+
+      // Spawn particle occasionally
+      if (Math.random() < 0.08) {
+        const angle  = t * HELIX_SPEED + (i / RUNGS) * Math.PI * 4;
+        const px     = HELIX_CX + Math.cos(angle) * HELIX_R;
+        const py     = i * HELIX_STRIDE + 80;
+        const color  = BASE_COLORS[pairs[i].left];
+        spawnParticle(px + rs.offsetX, py + rs.offsetY, color);
+      }
+    }
+  });
+
+  ctx.clearRect(0, 0, W, H);
+
+  // ── Background ─────────────────────────────────────────────────────────
+  const bgGrad = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, H*0.8);
+  bgGrad.addColorStop(0, '#00050f');
+  bgGrad.addColorStop(1, '#000000');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle grid
+  ctx.strokeStyle = 'rgba(0,120,255,0.04)';
+  ctx.lineWidth   = 1;
+  for (let x = 0; x < W; x += 80) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y < H; y += 80) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  // ── Draw DNA ────────────────────────────────────────────────────────────
+  for (let i = 0; i < RUNGS; i++) {
+    const rs     = rungState[i];
+    const angle  = t * HELIX_SPEED + (i / RUNGS) * Math.PI * 4;
+    const y      = i * HELIX_STRIDE + 80 + rs.offsetY;
+
+    const lx = HELIX_CX + Math.cos(angle) * HELIX_R * (rs.phase==='broken' ? (1 + rs.breakP * 0.4) : 1) + rs.offsetX;
+    const rx = HELIX_CX - Math.cos(angle) * HELIX_R * (rs.phase==='broken' ? (1 + rs.breakP * 0.4) : 1) - rs.offsetX;
+
+    const lc = BASE_COLORS[pairs[i].left];
+    const rc = BASE_COLORS[pairs[i].right];
+    const depth = (Math.sin(angle) + 1) / 2; // 0=back, 1=front
+    const sz    = 7 + depth * 8;
+
+    ctx.globalAlpha = rs.alpha * (0.4 + depth * 0.6);
+
+    // Left strand backbone segment to next rung
+    if (i < RUNGS - 1) {
+      const nextAngle = t * HELIX_SPEED + ((i+1) / RUNGS) * Math.PI * 4;
+      const nextY     = (i+1) * HELIX_STRIDE + 80 + rungState[i+1].offsetY;
+      const nextLX    = HELIX_CX + Math.cos(nextAngle) * HELIX_R + rungState[i+1].offsetX;
+      const nextRX    = HELIX_CX - Math.cos(nextAngle) * HELIX_R - rungState[i+1].offsetX;
+
+      ctx.beginPath();
+      ctx.moveTo(lx, y);
+      ctx.lineTo(nextLX, nextY);
+      ctx.strokeStyle = lc + '88';
+      ctx.lineWidth   = 3 + depth * 2;
+      ctx.lineCap     = 'round';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(rx, y);
+      ctx.lineTo(nextRX, nextY);
+      ctx.strokeStyle = rc + '88';
+      ctx.lineWidth   = 3 + depth * 2;
+      ctx.stroke();
+    }
+
+    // Base pair rung (middle connector)
+    if (rs.phase !== 'broken' || rs.breakP < 0.5) {
+      const midX  = (lx + rx) / 2;
+      const crack = rs.phase === 'cracking' ? rs.crackP : 0;
+
+      // Draw rung in two halves, separating on crack
+      const gapHalf = crack * 60;
+
+      ctx.beginPath();
+      ctx.moveTo(lx, y);
+      ctx.lineTo(midX - gapHalf, y);
+      ctx.strokeStyle = lc + 'cc';
+      ctx.lineWidth   = 4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(rx, y);
+      ctx.lineTo(midX + gapHalf, y);
+      ctx.strokeStyle = rc + 'cc';
+      ctx.lineWidth   = 4;
+      ctx.stroke();
+
+      // Crack glow at split point
+      if (crack > 0.1) {
+        const crackGrad = ctx.createRadialGradient(midX, y, 0, midX, y, 30 * crack);
+        crackGrad.addColorStop(0, `rgba(255,255,255,${crack * 0.9})`);
+        crackGrad.addColorStop(0.5, `rgba(255,100,0,${crack * 0.5})`);
+        crackGrad.addColorStop(1, 'transparent');
+        ctx.fillStyle = crackGrad;
+        ctx.beginPath();
+        ctx.arc(midX, y, 30 * crack, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Base pair nodes
+    ctx.shadowColor = lc;
+    ctx.shadowBlur  = 16;
+    ctx.fillStyle   = lc;
+    ctx.beginPath();
+    ctx.arc(lx, y, sz, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.shadowColor = rc;
+    ctx.fillStyle   = rc;
+    ctx.beginPath();
+    ctx.arc(rx, y, sz, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.shadowBlur  = 0;
+    ctx.globalAlpha = 1;
+  }
+
+  // ── Particles ────────────────────────────────────────────────────────────
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x    += p.vx;
+    p.y    += p.vy;
+    p.vy   += 0.15; // gravity
+    p.life -= p.decay;
+    p.alpha = Math.max(0, p.life);
+
+    if (p.alpha <= 0) { particles.splice(i, 1); continue; }
+
+    ctx.globalAlpha = p.alpha;
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur  = 8;
+    ctx.fillStyle   = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur  = 0;
+    ctx.globalAlpha = 1;
+  }
+
+  // ── Vignette ─────────────────────────────────────────────────────────────
+  const vig = ctx.createRadialGradient(W/2, H/2, H*0.3, W/2, H/2, H*0.85);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.75)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
+
+  // ── Break overlay flash ───────────────────────────────────────────────────
+  const flashAge = now - BREAK_START;
+  if (flashAge > 0 && flashAge < 600) {
+    const fp = 1 - flashAge / 600;
+    ctx.fillStyle = `rgba(255,60,60,${fp * 0.25})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function loop(t) {
+  drawHelix(t / 1000);
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

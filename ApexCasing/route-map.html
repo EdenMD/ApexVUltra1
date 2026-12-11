@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/route-map.html — stylized "journey" visualization: two
+  labeled points connected by an animated dashed arc, over a dot-matrix
+  globe motif. Driven entirely by window.__APEX_DATA__.
+
+  BLIND SPOT THIS COVERS: the engine has a `map-callout` layer (a single
+  pin + label on top of an image background), but nothing that visualizes
+  MOVEMENT or a connection BETWEEN two points — "from A to B", a supply
+  route, a historical campaign's path, a spread pattern. This template
+  deliberately does NOT attempt a geographically accurate world map (no
+  real coastline/country border path data is bundled or fetched here —
+  don't source that from memory into an SVG, it'd be unverifiable and
+  likely wrong) — it's an abstract dot-grid globe with an animated SVG
+  path arcing between two labeled markers, in the same spirit as the
+  route lines airlines use in their in-flight magazines. Good enough for
+  "conceptually, this moved from here to there" storytelling without
+  claiming cartographic accuracy it can't back up.
+
+  Expected shape:
+    window.__APEX_DATA__ = {
+      fromLabel: 'MOSCOW',
+      toLabel:   'STOCKHOLM',
+      caption:   'Smuggled across the border in under 6 hours',
+      accent:    '#ff2b2b',
+    }
+
+  This is an ApexCasing file — see documentations/ApexCasing.md. Reusable
+  across any config needing an origin→destination visual; only `data`
+  changes. Tag `src` with `?tag=` if reused with different data at the
+  same duration/fps.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    html, body { margin: 0; padding: 0; width: 1080px; height: 1920px; background: #060810; overflow: hidden; }
+    .stage {
+        position: relative; width: 100%; height: 100%;
+        font-family: 'Arial', sans-serif;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+
+    .globe-wrap { position: relative; width: 900px; height: 900px; }
+
+    /* Dot-matrix globe — pure CSS radial dot grid clipped to a circle,
+       no image asset required. */
+    .globe {
+        position: absolute; inset: 0; border-radius: 50%;
+        background-image: radial-gradient(rgba(120,180,255,0.35) 2.5px, transparent 2.5px);
+        background-size: 26px 26px;
+        background-color: rgba(120,180,255,0.03);
+        box-shadow: inset 0 0 120px rgba(0,0,0,0.6), 0 0 90px rgba(80,140,255,0.15);
+        opacity: 0; animation: fadeIn 0.7s ease forwards;
+    }
+    .globe::after {
+        content: ''; position: absolute; inset: 0; border-radius: 50%;
+        background: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.06), transparent 55%);
+    }
+
+    svg.route { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+
+    .route-path {
+        fill: none; stroke: var(--accent, #ff2b2b); stroke-width: 4;
+        stroke-linecap: round; stroke-dasharray: 12 10;
+        stroke-dashoffset: 500;
+        animation: drawPath 1.6s ease 0.5s forwards;
+        filter: drop-shadow(0 0 8px var(--accent, #ff2b2b));
+    }
+    @keyframes drawPath { to { stroke-dashoffset: 0; } }
+
+    .marker {
+        position: absolute; width: 26px; height: 26px; border-radius: 50%;
+        background: var(--accent, #ff2b2b); transform: translate(-50%, -50%) scale(0);
+        box-shadow: 0 0 0 8px rgba(255,43,43,0.18);
+        animation: markerIn 0.4s ease forwards;
+    }
+    .marker::after {
+        content: ''; position: absolute; inset: -14px; border-radius: 50%;
+        border: 2px solid var(--accent, #ff2b2b); opacity: 0.5;
+        animation: ping 1.8s ease-out infinite;
+    }
+    @keyframes markerIn { to { transform: translate(-50%, -50%) scale(1); } }
+    @keyframes ping { 0% { transform: scale(0.6); opacity: 0.6; } 100% { transform: scale(1.8); opacity: 0; } }
+
+    .marker-label {
+        position: absolute; transform: translate(-50%, 0); text-align: center;
+        font-size: 30px; font-weight: 800; color: #fff; letter-spacing: 2px;
+        white-space: nowrap; opacity: 0; animation: fadeIn 0.5s ease 0.9s forwards;
+        text-shadow: 0 2px 12px rgba(0,0,0,0.8);
+    }
+
+    .caption {
+        margin-top: 40px; font-size: 34px; color: rgba(255,255,255,0.7);
+        text-align: center; max-width: 780px; line-height: 1.5;
+        opacity: 0; animation: fadeIn 0.6s ease 1.4s forwards;
+    }
+
+    @keyframes fadeIn { to { opacity: 1; } }
+</style>
+</head>
+<body>
+    <div class="stage" id="stage" style="--accent: #ff2b2b;">
+        <div class="globe-wrap">
+            <div class="globe"></div>
+            <svg class="route" viewBox="0 0 900 900">
+                <path class="route-path" id="route-path" d="" pathLength="500"></path>
+            </svg>
+            <div class="marker" id="marker-from"></div>
+            <div class="marker" id="marker-to"></div>
+            <div class="marker-label" id="label-from"></div>
+            <div class="marker-label" id="label-to"></div>
+        </div>
+        <div class="caption" id="caption"></div>
+    </div>
+
+    <script>
+        const data = window.__APEX_DATA__ || {
+            fromLabel: 'ORIGIN', toLabel: 'DESTINATION',
+            caption: 'Preview caption for the route map template.',
+            accent: '#ff2b2b',
+        };
+
+        document.getElementById('stage').style.setProperty('--accent', data.accent || '#ff2b2b');
+
+        // Two fixed points within the 900x900 globe viewBox, connected by a
+        // gentle arc — positions chosen to read clearly as "point A, point B"
+        // without claiming to be real coordinates on an actual map.
+        const fromX = 260, fromY = 560, toX = 640, toY = 300;
+        const midX = (fromX + toX) / 2, midY = (fromY + toY) / 2 - 140;
+
+        document.getElementById('route-path').setAttribute(
+            'd', `M ${fromX} ${fromY} Q ${midX} ${midY} ${toX} ${toY}`
+        );
+
+        function placeMarker(id, labelId, x, y, text, labelAbove) {
+            const wrapSize = 900; // matches .globe-wrap px size (viewBox is 1:1 with it)
+            const pct = (v) => (v / wrapSize) * 100;
+
+            const marker = document.getElementById(id);
+            marker.style.left = pct(x) + '%';
+            marker.style.top  = pct(y) + '%';
+            marker.style.animationDelay = '0.5s';
+
+            const label = document.getElementById(labelId);
+            label.textContent = text;
+            label.style.left = pct(x) + '%';
+            label.style.top  = labelAbove ? (pct(y) - 8) + '%' : (pct(y) + 4) + '%';
+            if (labelAbove) label.style.transform = 'translate(-50%, -100%)';
+        }
+
+        placeMarker('marker-from', 'label-from', fromX, fromY, data.fromLabel || '', false);
+        placeMarker('marker-to',   'label-to',   toX,   toY,   data.toLabel   || '', true);
+
+        document.getElementById('caption').textContent = data.caption || '';
+
+        document.body.setAttribute('data-ready', '1');
+    </script>
+</body>
+</html>

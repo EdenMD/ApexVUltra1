@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  html, body { margin: 0; padding: 0; background: #0a0a12; overflow: hidden; font-family: 'Courier New', monospace; }
+  #wrap { width: 1080px; height: 600px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 40px; }
+  #track { width: 900px; height: 60px; background: #1a1a2a; border-radius: 30px; overflow: hidden; border: 2px solid #333; }
+  #bar {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #00e5ff, #6c5ce7);
+    /* Pure native CSS animation — driven by the browser compositor,
+       NOT by any JS timer. This is exactly the case a JS-side clock
+       monkey-patch would NOT fix, and CDP virtual time does. */
+    animation: fill 4s linear forwards;
+  }
+  @keyframes fill { from { width: 0%; } to { width: 100%; } }
+
+  .readout { color: #fff; font-size: 32px; text-align: center; }
+  #jsClock  { color: #00e5ff; }
+  #expected { color: #6c5ce7; }
+  #verdict  { font-size: 40px; font-weight: bold; margin-top: 10px; }
+</style>
+</head>
+<body>
+  <div id="wrap">
+    <div id="track"><div id="bar"></div></div>
+    <div class="readout">JS clock (performance.now): <span id="jsClock">0.00s</span></div>
+    <div class="readout">Frame-index-expected time: <span id="expected">0.00s</span></div>
+    <div id="verdict" style="color:#7cff3b;">MATCH</div>
+  </div>
+
+  <script>
+    // FPS/duration must match the html-record layer's own fps/duration —
+    // this readout has no way to know the actual recording fps, so it's
+    // hardcoded here to match the config below (30fps, 4s = 120 frames).
+    const FPS = 30;
+    const jsClockEl  = document.getElementById('jsClock');
+    const expectedEl = document.getElementById('expected');
+    const verdictEl  = document.getElementById('verdict');
+    const startedAt  = performance.now();
+    let frameCount = 0;
+
+    function tick() {
+      const elapsedS  = (performance.now() - startedAt) / 1000;
+      const expectedS = frameCount / FPS;
+      jsClockEl.textContent  = elapsedS.toFixed(2) + 's';
+      expectedEl.textContent = expectedS.toFixed(2) + 's';
+
+      // If virtual time is working, every captured frame should show these
+      // two numbers matching almost exactly (frame N is captured exactly
+      // N/FPS seconds of virtual time after start). Under the OLD real-time
+      // capture bug, jsClock would drift progressively ahead of the
+      // frame-index-expected value as per-frame Puppeteer overhead
+      // accumulated over the recording.
+      const drift = Math.abs(elapsedS - expectedS);
+      if (drift > 0.05) {
+        verdictEl.textContent = 'DRIFT: ' + drift.toFixed(3) + 's';
+        verdictEl.style.color = '#ff3b5c';
+      } else {
+        verdictEl.textContent = 'MATCH';
+        verdictEl.style.color = '#7cff3b';
+      }
+
+      frameCount++;
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>

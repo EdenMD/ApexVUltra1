@@ -1,0 +1,11 @@
+[
+  {
+    "id": "test-001",
+    "videoUrl": "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+    "caption": "Test post from APEX Engine auto-poster 🚀",
+    "tags": ["#test", "#fyp", "#foryou"],
+    "postTime": "2026-06-26T22:29:43Z",
+    "posted": false,
+    "postedAt": null
+  }
+]

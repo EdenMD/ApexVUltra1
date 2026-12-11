@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/case_file.html — a declassified government dossier page,
+  driven entirely by window.__APEX_DATA__. Built to be the PERSISTENT
+  visual identity across an entire long-form video, not a one-scene
+  accent — reuse this same template for every scene with different
+  `data`, and the whole video reads as flipping through pages of a
+  growing case file on one weapon.
+
+  This is an ApexCasing file — see documentations/ApexCasing.md for the
+  full convention. Remember the caching gotcha if reused at the same
+  duration/fps more than once in one config: tag the src, e.g.
+  `./ApexCasing/case_file.html?tag=scene3`.
+
+  UNLIKE paper-note.html, this one DOES load an external resource — a
+  real typewriter Google Font (Special Elite) via <link>, confirmed
+  workable because src/html-record.js already navigates with
+  `waitUntil: 'networkidle0'` (so the font request is waited on before
+  `waitFor` even starts its own 10s clock) and this pipeline's network
+  access is fine per direct confirmation. `photoUrl` also loads over the
+  network the same way — a real Pexels/Pollinations image URL dropped
+  straight into an <img src>, no layer-transparency compositing trick
+  needed (Puppeteer's screenshot here isn't called with
+  `omitBackground:true`, so a transparent CSS background would just
+  flatten to white, not show whatever's on a layer underneath — that's
+  why the photo is embedded IN the page via <img>, not left as a cutout
+  hoping another layer shows through).
+
+  data-ready is gated on BOTH data being rendered AND document.fonts.ready
+  resolving, so a slow font fetch can't get raced by the recorder the way
+  the "signaled ready before real data arrived" bug worked (see
+  DataInjection.md's critical-fix section for the data-timing version of
+  this same class of bug).
+
+  Expected shape:
+    window.__APEX_DATA__ = {
+      fileNumber:      'FILE NO. 7734-B',              // optional
+      classification:  'TOP SECRET',                    // optional, default 'CLASSIFIED'
+                                                          // also accepts 'DECLASSIFIED' | 'CONFIDENTIAL' | 'UNCLASSIFIED'
+      stampColor:      '#c0392b',                        // optional, stamp ink color
+      title:           'SUBJECT: NTW-20 ANTI-MATERIEL RIFLE',  // required, document heading
+      date:            'DECLASSIFIED: 03 JUN 1998',      // optional
+      bodyText:        'Full typed paragraph...\n\nSecond paragraph...',  // required, \n\n = new paragraph
+      redactedPhrases: ['Denel Land Systems', 'Project MECHEM'],  // optional — exact substrings in
+                                                          // bodyText that render as black bars, then
+                                                          // lift to reveal the real text after ~1.4s
+      photoUrl:        'https://images.pexels.com/...',  // optional, real image URL
+      photoCaption:    'FIG. 3 — RECOVERED PROTOTYPE',   // optional, only shown if photoUrl is set
+    }
+
+  Classification stamp rotates in first, page paragraph types/fades in,
+  redactions lift after a short delay, photo (if present) slides in from
+  the right with a paperclip. Meant to hold for a full scene's narration,
+  not a quick flash card.
+
+  1080×1920, recorded 1:1 against the canvas, same convention as every
+  other ApexCasing file.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Special+Elite&display=swap" rel="stylesheet">
+<style>
+    html, body { margin: 0; padding: 0; width: 1080px; height: 1920px; background: #1b1a17; overflow: hidden; }
+    .stage {
+        position: relative; width: 100%; height: 100%;
+        display: flex; align-items: center; justify-content: center;
+        font-family: 'Special Elite', 'Courier New', monospace;
+        background:
+            radial-gradient(ellipse at 50% 0%, rgba(255,255,255,0.03), transparent 60%),
+            #1b1a17;
+    }
+
+    .page {
+        position: relative;
+        width: 900px; height: 1620px;
+        background: #ece4d0;
+        box-shadow: 0 40px 90px rgba(0,0,0,0.6);
+        padding: 90px 80px;
+        box-sizing: border-box;
+        opacity: 0; transform: translateY(40px);
+        animation: pageIn 0.55s ease 0.05s forwards;
+    }
+    @keyframes pageIn { to { opacity: 1; transform: translateY(0); } }
+
+    .page::before {
+        content: ''; position: absolute; inset: 0; pointer-events: none;
+        background-image:
+            radial-gradient(rgba(0,0,0,0.035) 1px, transparent 1px),
+            radial-gradient(rgba(0,0,0,0.025) 1px, transparent 1px);
+        background-size: 14px 14px, 23px 23px;
+        background-position: 0 0, 7px 11px;
+        mix-blend-mode: multiply;
+        opacity: 0.5;
+    }
+
+    .header-row {
+        display: flex; justify-content: space-between; align-items: flex-start;
+        border-bottom: 3px solid #2b2620; padding-bottom: 24px; margin-bottom: 40px;
+        position: relative; z-index: 2;
+    }
+    .file-number { font-size: 26px; color: #2b2620; letter-spacing: 1px; }
+    .date-line   { font-size: 26px; color: #2b2620; letter-spacing: 1px; text-align: right; }
+
+    .stamp {
+        position: absolute; top: 70px; right: 70px; z-index: 5;
+        font-family: 'Special Elite', monospace;
+        font-size: 46px; font-weight: 700; letter-spacing: 4px;
+        padding: 14px 24px; border: 6px solid var(--stamp-color, #c0392b);
+        color: var(--stamp-color, #c0392b);
+        transform: rotate(-12deg) scale(1.6);
+        opacity: 0;
+        animation: stampIn 0.3s ease 0.5s forwards;
+        mix-blend-mode: multiply;
+    }
+    @keyframes stampIn { to { opacity: 0.85; transform: rotate(-12deg) scale(1); } }
+
+    .title {
+        position: relative; z-index: 2;
+        font-size: 44px; font-weight: 700; color: #1b1a17;
+        letter-spacing: 1px; line-height: 1.3; margin-bottom: 36px;
+        opacity: 0; animation: fadeUp 0.5s ease 0.35s forwards;
+    }
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+
+    .body {
+        position: relative; z-index: 2;
+        font-size: 32px; line-height: 1.65; color: #2b2620;
+        white-space: pre-line;
+        opacity: 0; animation: fadeUp 0.5s ease 0.5s forwards;
+    }
+
+    .redact {
+        background: #1b1a17; color: transparent; border-radius: 2px;
+        transition: background 0.4s ease, color 0.4s ease;
+        transition-delay: 1.4s;
+        box-decoration-break: clone; -webkit-box-decoration-break: clone;
+    }
+    .redact.lifted { background: transparent; color: inherit; }
+
+    .photo-wrap {
+        position: absolute; right: -50px; bottom: 90px; z-index: 6;
+        width: 380px;
+        opacity: 0; transform: translateX(60px) rotate(4deg);
+        animation: photoIn 0.5s ease 0.8s forwards;
+    }
+    @keyframes photoIn { to { opacity: 1; transform: translateX(0) rotate(4deg); } }
+    .photo-wrap img {
+        width: 100%; display: block;
+        border: 10px solid #fff;
+        box-shadow: 0 18px 40px rgba(0,0,0,0.5);
+    }
+    .photo-caption {
+        font-size: 20px; color: #2b2620; background: #fff;
+        padding: 6px 10px 10px; text-align: center; letter-spacing: 0.5px;
+    }
+    .paperclip {
+        position: absolute; top: -28px; left: 24px; width: 46px; height: 90px;
+        border: 7px solid #9a9a9a; border-bottom: none;
+        border-radius: 22px 22px 0 0;
+        transform: rotate(-6deg);
+        box-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+    }
+</style>
+</head>
+<body>
+    <div class="stage">
+        <div class="page" id="page">
+            <div class="stamp" id="stamp"></div>
+            <div class="header-row">
+                <div class="file-number" id="fileNumber"></div>
+                <div class="date-line" id="dateLine"></div>
+            </div>
+            <div class="title" id="title"></div>
+            <div class="body" id="body"></div>
+            <div class="photo-wrap" id="photoWrap" style="display:none;">
+                <div class="paperclip"></div>
+                <img id="photoImg" src="" alt="">
+                <div class="photo-caption" id="photoCaption"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const data = window.__APEX_DATA__ || {
+            fileNumber: 'FILE NO. 0000-A',
+            classification: 'CLASSIFIED',
+            stampColor: '#c0392b',
+            title: 'SUBJECT: PREVIEW DOCUMENT',
+            date: 'FILED: 01 JAN 1970',
+            bodyText: 'This is preview body text, shown only when no window.__APEX_DATA__ is injected.',
+            redactedPhrases: [],
+            photoUrl: '',
+            photoCaption: '',
+        };
+
+        function escapeHtml(s) {
+            return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function render() {
+            document.getElementById('fileNumber').textContent = data.fileNumber || '';
+            document.getElementById('dateLine').textContent = data.date || '';
+            document.getElementById('title').textContent = data.title || '';
+
+            const stampEl = document.getElementById('stamp');
+            stampEl.textContent = data.classification || 'CLASSIFIED';
+            stampEl.style.setProperty('--stamp-color', data.stampColor || '#c0392b');
+
+            // Build body HTML, wrapping any redactedPhrases occurrence in a
+            // .redact span. Exact-substring match only, no regex-special-char
+            // handling needed since phrases are plain text from config data.
+            let bodyHtml = escapeHtml(data.bodyText || '');
+            const phrases = Array.isArray(data.redactedPhrases) ? data.redactedPhrases : [];
+            phrases.forEach((phrase, i) => {
+                if (!phrase) return;
+                const escaped = escapeHtml(phrase);
+                bodyHtml = bodyHtml.split(escaped).join(
+                    `<span class="redact" data-redact-idx="${i}">${escaped}</span>`
+                );
+            });
+            document.getElementById('body').innerHTML = bodyHtml;
+
+            if (data.photoUrl) {
+                document.getElementById('photoWrap').style.display = 'block';
+                document.getElementById('photoImg').src = data.photoUrl;
+                document.getElementById('photoCaption').textContent = data.photoCaption || '';
+            }
+
+            // Lift redactions shortly after the page has settled in.
+            setTimeout(() => {
+                document.querySelectorAll('.redact').forEach(el => el.classList.add('lifted'));
+            }, 900);
+        }
+
+        render();
+
+        // Gate data-ready on fonts being loaded too, not just data being
+        // rendered — a slow Google Fonts fetch shouldn't get raced by the
+        // recorder the way un-arrived data could in the pre-fix bug class.
+        if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(() => {
+                document.body.setAttribute('data-ready', '1');
+            });
+            // Safety net: don't hang forever if fonts.ready never resolves
+            // for some reason — signal ready after 2s regardless.
+            setTimeout(() => document.body.setAttribute('data-ready', '1'), 2000);
+        } else {
+            document.body.setAttribute('data-ready', '1');
+        }
+    </script>
+</body>
+</html>

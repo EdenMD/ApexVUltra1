@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; width: 1080px; height: 1920px; overflow: hidden; }
+  canvas { position: absolute; top: 0; left: 0; width: 1080px; height: 1920px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+canvas.width  = 1080;
+canvas.height = 1920;
+const W = 1080, H = 1920;
+const start = performance.now();
+
+// ── Rotating vault dial ────────────────────────────────────────────────────
+function drawVaultDial(cx, cy, r, t) {
+  const NOTCHES = 40;
+  const rot = t * 0.18;
+
+  // Outer ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(232,200,74,0.22)';
+  ctx.lineWidth   = 6;
+  ctx.stroke();
+
+  // Inner ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.82, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(232,200,74,0.10)';
+  ctx.lineWidth   = 2;
+  ctx.stroke();
+
+  // Notch marks
+  for (let i = 0; i < NOTCHES; i++) {
+    const a    = (i / NOTCHES) * Math.PI * 2 + rot;
+    const isBig = i % 5 === 0;
+    const r1   = r * (isBig ? 0.88 : 0.92);
+    const r2   = r;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+    ctx.strokeStyle = isBig ? 'rgba(232,200,74,0.55)' : 'rgba(232,200,74,0.18)';
+    ctx.lineWidth   = isBig ? 3 : 1.5;
+    ctx.stroke();
+  }
+
+  // Pointer arrow at top
+  const pa = -Math.PI / 2;
+  ctx.beginPath();
+  ctx.moveTo(cx + Math.cos(pa) * (r + 14), cy + Math.sin(pa) * (r + 14));
+  ctx.lineTo(cx + Math.cos(pa - 0.18) * (r + 28), cy + Math.sin(pa - 0.18) * (r + 28));
+  ctx.lineTo(cx + Math.cos(pa + 0.18) * (r + 28), cy + Math.sin(pa + 0.18) * (r + 28));
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(232,200,74,0.80)';
+  ctx.fill();
+
+  // Centre circle
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.22, 0, Math.PI * 2);
+  ctx.fillStyle   = 'rgba(232,200,74,0.15)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(232,200,74,0.50)';
+  ctx.lineWidth   = 3;
+  ctx.stroke();
+
+  // Centre glow
+  const cg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.5);
+  cg.addColorStop(0, 'rgba(232,200,74,0.10)');
+  cg.addColorStop(1, 'transparent');
+  ctx.fillStyle = cg;
+  ctx.beginPath(); ctx.arc(cx, cy, r * 0.5, 0, Math.PI*2); ctx.fill();
+}
+
+// ── Floating number stream ─────────────────────────────────────────────────
+const numStreams = Array.from({ length: 18 }, (_, i) => ({
+  x:    (i / 18) * W + Math.random() * 40,
+  y:    Math.random() * H,
+  vy:   0.8 + Math.random() * 1.5,
+  nums: Array.from({ length: 12 }, () => Math.floor(Math.random() * 10)),
+  alpha:0.04 + Math.random() * 0.08,
+  size: 20 + Math.floor(Math.random() * 20),
+}));
+
+function drawNumStreams() {
+  ctx.font = '20px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  for (const s of numStreams) {
+    s.y += s.vy;
+    if (s.y > H + 200) { s.y = -200; s.x = Math.random() * W; }
+    for (let i = 0; i < s.nums.length; i++) {
+      if (Math.random() < 0.02) s.nums[i] = Math.floor(Math.random() * 10);
+      const brightness = 1 - i / s.nums.length;
+      ctx.fillStyle = `rgba(232,200,74,${s.alpha * brightness})`;
+      ctx.font = `${s.size}px "Courier New", monospace`;
+      ctx.fillText(s.nums[i], s.x, s.y - i * (s.size * 1.4));
+    }
+  }
+}
+
+// ── Radial data lines ──────────────────────────────────────────────────────
+function drawDataLines(cx, cy, r, t) {
+  const LINES = 12;
+  for (let i = 0; i < LINES; i++) {
+    const a     = (i / LINES) * Math.PI * 2 + t * 0.05;
+    const pulse = 0.3 + 0.7 * Math.abs(Math.sin(t * 0.6 + i));
+    const len   = r * 1.8 * pulse;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r * 1.05, cy + Math.sin(a) * r * 1.05);
+    ctx.lineTo(cx + Math.cos(a) * (r + len), cy + Math.sin(a) * (r + len));
+    ctx.strokeStyle = `rgba(232,200,74,${0.04 * pulse})`;
+    ctx.lineWidth   = 1;
+    ctx.stroke();
+  }
+}
+
+function loop() {
+  const t = (performance.now() - start) / 1000;
+  ctx.clearRect(0, 0, W, H);
+
+  // Background
+  const bg = ctx.createRadialGradient(W/2, H*0.42, 0, W/2, H*0.42, H*0.8);
+  bg.addColorStop(0, '#0a0800');
+  bg.addColorStop(0.5, '#050400');
+  bg.addColorStop(1, '#000000');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  drawNumStreams();
+
+  const cx = W / 2, cy = H * 0.42, r = 260;
+
+  // Outer glow rings (pulse)
+  for (let ri = 0; ri < 3; ri++) {
+    const pr = r + 80 + ri * 60 + 20 * Math.sin(t * 1.2 + ri);
+    ctx.beginPath();
+    ctx.arc(cx, cy, pr, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(232,200,74,${0.04 - ri * 0.01})`;
+    ctx.lineWidth   = 1.5;
+    ctx.stroke();
+  }
+
+  drawDataLines(cx, cy, r, t);
+  drawVaultDial(cx, cy, r, t);
+
+  // Vignette
+  const vig = ctx.createRadialGradient(W/2, H/2, H*0.22, W/2, H/2, H*0.80);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.92)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

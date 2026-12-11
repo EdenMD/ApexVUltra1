@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/data-table.html — real spec/comparison table: header row,
+  per-row labels, per-column values or checkmarks, one column optionally
+  highlighted as the "winner". Driven entirely by window.__APEX_DATA__.
+
+  BLIND SPOT THIS COVERS: the engine's native `comparison` layer renders
+  value BARS (one row = one bar, for magnitude comparison). It has no
+  native ROW×COLUMN grid layer — actual tabular data (a feature matrix, a
+  spec sheet, "X vs Y vs Z" across several attributes) has no clean native
+  home. A real HTML <table> gets perfect cell alignment, borders, and
+  reflow for free; the canvas equivalent is manual grid math for every
+  row/column combination.
+
+  Expected shape:
+    window.__APEX_DATA__ = {
+      title: 'AK-47 vs M16',
+      columns: ['AK-47', 'M16'],
+      highlightColumn: 0,                 // optional — index into columns, gets the accent treatment
+      rows: [
+        { label: 'Reliability',  values: ['check', 'x'] },      // 'check' | 'x' | any string
+        { label: 'Accuracy',     values: ['x', 'check'] },
+        { label: 'Cost (USD)',   values: ['~$800', '~$1,200'] }, // plain strings render as text
+      ],
+    }
+
+  This is an ApexCasing file — see documentations/ApexCasing.md. Reusable
+  across any config that needs a comparison table; only `data` changes.
+  Tag `src` with `?tag=` if reused with different data at the same
+  duration/fps (see ApexCasing.md's caching section).
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    html, body { margin: 0; padding: 0; width: 1080px; height: 1920px; background: #0a0a0f; overflow: hidden; }
+    .stage {
+        position: relative; width: 100%; height: 100%;
+        font-family: 'Arial', sans-serif;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        background:
+            radial-gradient(circle at 20% 15%, rgba(255,43,43,0.08), transparent 40%),
+            radial-gradient(circle at 80% 85%, rgba(77,208,255,0.08), transparent 40%);
+    }
+
+    .title {
+        font-size: 54px; font-weight: 900; color: #fff; text-align: center;
+        letter-spacing: 1px; margin-bottom: 50px; padding: 0 60px;
+        opacity: 0; animation: fadeIn 0.6s ease forwards;
+    }
+
+    .table-wrap {
+        width: 900px; border-radius: 24px; overflow: hidden;
+        border: 1px solid rgba(255,255,255,0.10);
+        box-shadow: 0 30px 80px rgba(0,0,0,0.5);
+        opacity: 0; animation: fadeIn 0.6s ease 0.15s forwards;
+    }
+
+    table { width: 100%; border-collapse: collapse; background: #101018; }
+
+    thead th {
+        font-size: 30px; font-weight: 800; color: rgba(255,255,255,0.55);
+        text-align: center; padding: 30px 20px 26px;
+        border-bottom: 2px solid rgba(255,255,255,0.10);
+        background: #14141c;
+    }
+    thead th:first-child { text-align: left; color: transparent; }
+    thead th.winner { color: #ffd23c; background: rgba(255,210,60,0.07); }
+
+    tbody td {
+        font-size: 32px; text-align: center; padding: 26px 20px;
+        border-bottom: 1px solid rgba(255,255,255,0.06);
+        color: rgba(255,255,255,0.85);
+    }
+    tbody td.winner-cell { background: rgba(255,210,60,0.05); }
+    tbody tr:last-child td { border-bottom: none; }
+
+    .row-label {
+        text-align: left !important; font-weight: 700; color: #fff;
+        font-size: 30px;
+    }
+
+    .icon-check, .icon-x {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 44px; height: 44px; border-radius: 50%; font-size: 26px; font-weight: 900;
+    }
+    .icon-check { background: rgba(80,220,140,0.15); color: #4ee39a; }
+    .icon-x     { background: rgba(255,70,70,0.12);  color: #ff5757; }
+
+    .row-reveal { opacity: 0; transform: translateY(16px); animation: rowIn 0.45s ease forwards; }
+
+    @keyframes fadeIn { to { opacity: 1; } }
+    @keyframes rowIn  { to { opacity: 1; transform: translateY(0); } }
+</style>
+</head>
+<body>
+    <div class="stage">
+        <div class="title" id="title"></div>
+        <div class="table-wrap">
+            <table>
+                <thead><tr id="head-row"></tr></thead>
+                <tbody id="body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const data = window.__APEX_DATA__ || {
+            title: 'PREVIEW COMPARISON',
+            columns: ['Option A', 'Option B'],
+            highlightColumn: 0,
+            rows: [
+                { label: 'Feature One', values: ['check', 'x'] },
+                { label: 'Feature Two', values: ['x', 'check'] },
+                { label: 'Feature Three', values: ['Yes', 'No'] },
+            ],
+        };
+
+        document.getElementById('title').textContent = data.title || '';
+
+        const headRow = document.getElementById('head-row');
+        const cornerTh = document.createElement('th');
+        headRow.appendChild(cornerTh);
+        (data.columns || []).forEach((col, i) => {
+            const th = document.createElement('th');
+            th.textContent = col;
+            if (i === data.highlightColumn) th.classList.add('winner');
+            headRow.appendChild(th);
+        });
+
+        function renderCell(v) {
+            if (v === 'check') return '<span class="icon-check">&#10003;</span>';
+            if (v === 'x')     return '<span class="icon-x">&#10005;</span>';
+            return v;
+        }
+
+        const bodyEl = document.getElementById('body');
+        const STAGGER_MS = 200, START_MS = 400;
+        (data.rows || []).forEach((row, i) => {
+            const tr = document.createElement('tr');
+            tr.className = 'row-reveal';
+            tr.style.animationDelay = (START_MS + i * STAGGER_MS) + 'ms';
+
+            const labelTd = document.createElement('td');
+            labelTd.className = 'row-label';
+            labelTd.textContent = row.label;
+            tr.appendChild(labelTd);
+
+            (row.values || []).forEach((v, ci) => {
+                const td = document.createElement('td');
+                if (ci === data.highlightColumn) td.classList.add('winner-cell');
+                td.innerHTML = renderCell(v);
+                tr.appendChild(td);
+            });
+
+            bodyEl.appendChild(tr);
+        });
+
+        document.body.setAttribute('data-ready', '1');
+    </script>
+</body>
+</html>

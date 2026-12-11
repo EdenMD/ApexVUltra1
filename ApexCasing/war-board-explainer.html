@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/war-board-explainer.html — v2
+  ─────────────────────────────────────────────────────────────────────────
+  v2 changes from v1, based on real feedback on v1's render:
+    - Units now ALWAYS render a real icon glyph — five built-in vector
+      pictograms (soldier/ship/plane/cavalry-rider/tank), no more blank
+      colored boxes. `icon:'prefix:name'` (Iconify) still works if you
+      want something specific; omit it and you get the built-in glyph
+      for `shape`.
+    - Units render as a FORMATION — a cluster of `count` (default 6)
+      little glyphs in a labeled frame, not one lonely icon, so the
+      board reads as armies, not chess pieces.
+    - Map is a textured, gradient, bordered tactical map (grid lines,
+      double-line frame, compass rose, subtle paper grain) instead of a
+      flat-fill polygon that read as "a green box."
+    - Arrows are cubic-bezier, dual-stroke, filled triangular heads —
+      built to look hand-drawn-tactical, not a thin ugly line.
+    - Tailwind (CDN) loaded for the UI chrome (title plaque, side-key
+      legend) — the map/units/arrows are still custom SVG/canvas-style
+      vector work, since Tailwind utility classes don't apply to SVG
+      path data, only to the surrounding HTML chrome.
+
+  Same command contract as v1 — nothing above the rendering layer
+  changed. See the DATA shape comment below; all field names are
+  unchanged from v1 except two additions: unit `count` (formation size)
+  and map `theme.grid`/`theme.frame` (map chrome colors).
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://code.iconify.design/iconify-icon/2.1.0/iconify-icon.min.js"></script>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 1080px; height: 1920px;
+    background: #1c2620; overflow: hidden;
+    font-family: 'Arial', sans-serif;
+  }
+  #stage { position: relative; width: 1080px; height: 1920px; transform-origin: 50% 50%; will-change: transform; }
+  #map-base, #territory-layer, #frontline-layer, #fx-layer {
+    position: absolute; top: 0; left: 0; width: 1080px; height: 1920px; pointer-events: none;
+  }
+  #terrain-layer, #unit-layer, #bubble-layer { position: absolute; inset: 0; pointer-events: none; }
+  .el { position: absolute; transform-origin: 50% 50%; will-change: transform, opacity; }
+
+  .unit-formation {
+    display: flex; flex-direction: column; align-items: center;
+  }
+  .unit-frame {
+    display: grid; gap: 5px; padding: 10px; border-radius: 12px;
+    background: rgba(255,255,255,0.14);
+    box-shadow: 0 4px 10px rgba(0,0,0,0.45), inset 0 0 0 2px rgba(255,255,255,0.35);
+    backdrop-filter: blur(1px);
+  }
+  .unit-glyph { display: flex; align-items: center; justify-content: center; }
+  .unit-label {
+    margin-top: 8px; font-weight: 800; font-size: 24px; color: #fff;
+    background: rgba(20,20,20,0.72); padding: 4px 14px; border-radius: 8px;
+    white-space: nowrap; letter-spacing: 0.3px;
+  }
+
+  .bubble {
+    background: #fffdf5; border: 4px solid #201d12; border-radius: 20px;
+    padding: 14px 20px; font-weight: 700; font-size: 30px; color: #201d12;
+    box-shadow: 3px 4px 0px rgba(0,0,0,0.3); position: relative; text-align: center;
+    max-width: 320px;
+  }
+  .bubble::after {
+    content: ''; position: absolute; bottom: -18px; left: 50%; margin-left: -10px;
+    width: 20px; height: 20px; background: #fffdf5; border-right: 4px solid #201d12;
+    border-bottom: 4px solid #201d12; border-radius: 0 0 4px 0; transform: rotate(45deg);
+  }
+
+  .terrain-icon { display: flex; align-items: center; justify-content: center; }
+  .map-label {
+    font-weight: 900; color: #fff; text-shadow: 0 2px 6px rgba(0,0,0,0.55);
+    white-space: pre-wrap; text-align: center; letter-spacing: 0.5px;
+  }
+  .title-plaque {
+    position: absolute; top: 56px; left: 50%; transform: translateX(-50%);
+    background: rgba(20,18,12,0.82); color: #f4e9c9; padding: 14px 38px;
+    border-radius: 10px; font-weight: 900; font-size: 38px; letter-spacing: 1.5px;
+    text-transform: uppercase; box-shadow: 0 6px 14px rgba(0,0,0,0.4);
+    border: 2px solid rgba(244,233,201,0.35);
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <svg id="map-base" viewBox="0 0 1080 1920"></svg>
+  <svg id="territory-layer" viewBox="0 0 1080 1920"></svg>
+  <svg id="frontline-layer" viewBox="0 0 1080 1920"></svg>
+  <div id="terrain-layer"></div>
+  <div id="title-plaque" class="title-plaque" style="display:none;"></div>
+  <div id="unit-layer"></div>
+  <div id="bubble-layer"></div>
+  <svg id="fx-layer" viewBox="0 0 1080 1920"></svg>
+</div>
+
+<script>
+(function () {
+  const DATA = window.__APEX_DATA__ || { commands: [] };
+  const theme = Object.assign({
+    land: '#7a9b5e', landDark: '#5c7a45', sea: '#3f6d92', seaDark: '#2c4f6c',
+    neutral: '#c9bd93', grid: 'rgba(255,255,255,0.10)', frame: '#f4e9c9',
+    ink: '#1a1a1a', side1: '#c0392b', side2: '#2f5aa8', accent: '#f5c518',
+  }, DATA.theme || {});
+
+  const CAPTION_SAFE = DATA.captionSafe !== false;
+  const CAPTION_LIMIT = 1640;
+  const W = 1080, H = 1920;
+  function clampY(y) { return CAPTION_SAFE ? Math.min(y, CAPTION_LIMIT - 40) : y; }
+  function sideColor(side) {
+    if (side === 'side1') return theme.side1;
+    if (side === 'side2') return theme.side2;
+    return side || theme.side1;
+  }
+
+  if (DATA.title) {
+    const plaque = document.getElementById('title-plaque');
+    plaque.textContent = DATA.title;
+    plaque.style.display = 'block';
+  }
+
+  const mapBase   = document.getElementById('map-base');
+  const territoryLayer = document.getElementById('territory-layer');
+  const frontLayer = document.getElementById('frontline-layer');
+  const terrainLayer = document.getElementById('terrain-layer');
+  const unitLayer = document.getElementById('unit-layer');
+  const bubbleLayer = document.getElementById('bubble-layer');
+  const fxLayer   = document.getElementById('fx-layer');
+  const stageEl   = document.getElementById('stage');
+
+  // ── SVG def helpers (gradients, grain, grid) ─────────────────────────
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, v));
+    return el;
+  }
+
+  const defs = svgEl('defs', {});
+  mapBase.appendChild(defs);
+
+  function makeGradient(id, c1, c2) {
+    const g = svgEl('linearGradient', { id, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
+    g.appendChild(svgEl('stop', { offset: '0%', 'stop-color': c1 }));
+    g.appendChild(svgEl('stop', { offset: '100%', 'stop-color': c2 }));
+    defs.appendChild(g);
+    return `url(#${id})`;
+  }
+  const landFill = makeGradient('landGrad', theme.land, theme.landDark);
+  const seaFill  = makeGradient('seaGrad', theme.sea, theme.seaDark);
+
+  // ── static map regions — drawn once at load, not a command ──────────
+  const regions = {};
+  const mapGroup = svgEl('g', {});
+  mapBase.appendChild(mapGroup);
+
+  (DATA.map && DATA.map.regions || []).forEach((r) => {
+    const p = svgEl('polygon', {
+      points: r.points.map((pt) => pt.join(',')).join(' '),
+      fill: r.kind === 'sea' ? seaFill : r.kind === 'neutral' ? theme.neutral : landFill,
+      stroke: 'rgba(0,0,0,0.35)', 'stroke-width': 4,
+    });
+    mapGroup.appendChild(p);
+    regions[r.id] = { points: r.points };
+  });
+
+  // subtle tactical grid over the whole board
+  const gridGroup = svgEl('g', { opacity: '1' });
+  for (let gx = 0; gx <= W; gx += 108) {
+    gridGroup.appendChild(svgEl('line', { x1: gx, y1: 0, x2: gx, y2: H, stroke: theme.grid, 'stroke-width': 1.5 }));
+  }
+  for (let gy = 0; gy <= H; gy += 108) {
+    gridGroup.appendChild(svgEl('line', { x1: 0, y1: gy, x2: W, y2: gy, stroke: theme.grid, 'stroke-width': 1.5 }));
+  }
+  mapBase.appendChild(gridGroup);
+
+  // decorative double-line frame around the whole map
+  mapBase.appendChild(svgEl('rect', { x: 20, y: 20, width: W - 40, height: H - 40, fill: 'none', stroke: theme.frame, 'stroke-width': 5, opacity: 0.55 }));
+  mapBase.appendChild(svgEl('rect', { x: 32, y: 32, width: W - 64, height: H - 64, fill: 'none', stroke: theme.frame, 'stroke-width': 2, opacity: 0.4 }));
+
+  // compass rose, bottom-right corner
+  (function compass() {
+    const cx = W - 110, cy = H - 120, r = 46;
+    const g = svgEl('g', { opacity: 0.7 });
+    g.appendChild(svgEl('circle', { cx, cy, r, fill: 'rgba(20,18,12,0.35)', stroke: theme.frame, 'stroke-width': 3 }));
+    g.appendChild(svgEl('path', { d: `M ${cx} ${cy - r + 8} L ${cx + 10} ${cy} L ${cx} ${cy + r - 8} L ${cx - 10} ${cy} Z`, fill: theme.frame }));
+    const n = svgEl('text', { x: cx, y: cy - r - 8, fill: theme.frame, 'font-size': 22, 'font-weight': 900, 'text-anchor': 'middle' });
+    n.textContent = 'N';
+    g.appendChild(n);
+    mapBase.appendChild(g);
+  })();
+
+  // ── easing ────────────────────────────────────────────────────────
+  function easeOutBack(p) { const c1=1.70158,c3=c1+1; return 1+c3*Math.pow(p-1,3)+c1*Math.pow(p-1,2); }
+  function easeInOut(p) { return p<0.5?2*p*p:1-Math.pow(-2*p+2,2)/2; }
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  // ── built-in unit glyph library (real pictograms, local -30..30 box) ─
+  function glyphPaths(shape) {
+    switch (shape) {
+      case 'navy':
+        return [
+          { d: 'M -20 8 L 20 8 L 14 20 L -14 20 Z', fill: true },
+          { d: 'M 0 8 L 0 -18', fill: false, sw: 3 },
+          { d: 'M 0 -18 L 15 2 L 0 2 Z', fill: true },
+        ];
+      case 'air':
+        return [
+          { d: 'M 0 -20 L 5 8 L 0 20 L -5 8 Z', fill: true },
+          { d: 'M -22 4 L 22 4 L 13 13 L -13 13 Z', fill: true },
+          { d: 'M -8 16 L 8 16 L 5 22 L -5 22 Z', fill: true },
+        ];
+      case 'cavalry':
+        return [
+          { d: 'M -16 6 C -16 -2, 16 -2, 16 6 C 16 12, -16 12, -16 6 Z', fill: true },
+          { d: 'M 10 0 L 20 -14 L 25 -10 L 15 4 Z', fill: true },
+          { d: 'M -10 -4 L -10 -14 L -4 -16 L -2 -8 Z', fill: true },
+          { d: 'M -10 12 L -10 20 M 10 12 L 10 20 M -2 12 L -2 20 M 4 12 L 4 20', fill: false, sw: 3 },
+        ];
+      case 'tank':
+        return [
+          { d: 'M -20 4 L 20 4 L 20 14 L -20 14 Z', fill: true },
+          { d: 'M -14 -8 L 14 -8 L 14 4 L -14 4 Z', fill: true },
+          { d: 'M 0 -8 L 0 -22 L 22 -20', fill: false, sw: 4 },
+          { d: 'M -20 14 L 20 14', fill: false, sw: 5 },
+        ];
+      default: // army — a soldier pictogram
+        return [
+          { d: 'M 0 -20 A 7 7 0 1 0 0.01 -20', fill: true }, // head
+          { d: 'M -9 -8 L 9 -8 L 12 18 L -12 18 Z', fill: true }, // body
+          { d: 'M 9 -6 L 20 -12', fill: false, sw: 4 }, // rifle
+        ];
+    }
+  }
+
+  function buildGlyphSvg(shape, color, size) {
+    const svg = svgEl('svg', { viewBox: '-30 -30 60 60', width: size, height: size });
+    glyphPaths(shape).forEach((seg) => {
+      const p = svgEl('path', { d: seg.d });
+      if (seg.fill) { p.setAttribute('fill', color); p.setAttribute('stroke', '#151515'); p.setAttribute('stroke-width', 1.5); }
+      else { p.setAttribute('fill', 'none'); p.setAttribute('stroke', color); p.setAttribute('stroke-width', seg.sw || 3); p.setAttribute('stroke-linecap', 'round'); }
+      svg.appendChild(p);
+    });
+    return svg;
+  }
+
+  // ── registries ────────────────────────────────────────────────────
+  const els = {};      // everything erasable/highlightable/fadeable by id
+  const units = {};    // unit-specific extra state (position, side, etc.)
+  const bubbles = [];  // active thought bubbles (self-managing lifecycle)
+
+  function baseWrap(extraClass) {
+    const w = document.createElement('div');
+    w.className = 'el' + (extraClass ? ' ' + extraClass : '');
+    return w;
+  }
+
+  // ── unit rendering — a FORMATION of glyphs, not one lonely icon ─────
+  function renderUnit(cmd) {
+    const wrap = baseWrap('unit-formation');
+    const count = cmd.count || 6;
+    const cols = count <= 4 ? 2 : 3;
+    const rows = Math.ceil(count / cols);
+    const cellSize = 46 * (cmd.scale || 1);
+    const color = sideColor(cmd.side);
+
+    const frame = document.createElement('div');
+    frame.className = 'unit-frame';
+    frame.style.gridTemplateColumns = `repeat(${cols}, ${cellSize}px)`;
+    frame.style.border = `3px solid ${color}`;
+
+    for (let i = 0; i < count; i++) {
+      const cell = document.createElement('div');
+      cell.className = 'unit-glyph';
+      cell.style.width = cellSize + 'px'; cell.style.height = cellSize + 'px';
+      if (cmd.icon) {
+        const ic = document.createElement('iconify-icon');
+        ic.setAttribute('icon', cmd.icon);
+        ic.style.fontSize = Math.round(cellSize * 0.78) + 'px';
+        ic.style.color = color;
+        cell.appendChild(ic);
+      } else {
+        cell.appendChild(buildGlyphSvg(cmd.shape || 'army', color, Math.round(cellSize * 0.9)));
+      }
+      frame.appendChild(cell);
+    }
+    wrap.appendChild(frame);
+
+    if (cmd.label) {
+      const lbl = document.createElement('div');
+      lbl.className = 'unit-label';
+      lbl.textContent = cmd.label;
+      wrap.appendChild(lbl);
+    }
+    unitLayer.appendChild(wrap);
+    return wrap;
+  }
+
+  // ── terrain presets (pure inline SVG, no network) ────────────────
+  function renderTerrain(cmd) {
+    const scale = cmd.scale || 1;
+    const box = 130 * scale;
+    const wrap = baseWrap('terrain-icon');
+    wrap.style.width = box + 'px'; wrap.style.height = box + 'px';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '-65 -65 130 130');
+    svg.setAttribute('width', box); svg.setAttribute('height', box);
+    wrap.appendChild(svg);
+
+    function path(d, fill, stroke, sw) {
+      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('d', d);
+      p.setAttribute('fill', fill || 'none');
+      if (stroke) { p.setAttribute('stroke', stroke); p.setAttribute('stroke-width', sw || 4); p.setAttribute('stroke-linecap', 'round'); }
+      svg.appendChild(p);
+    }
+
+    switch (cmd.terrainType) {
+      case 'tree':
+        path('M -5 20 L -5 58 L 5 58 L 5 20 Z', '#5c3d22');
+        path('M 0 -54 L 34 22 L -34 22 Z', '#356b35');
+        path('M 0 -32 L 26 26 L -26 26 Z', '#458445');
+        path('M 0 -12 L 18 28 L -18 28 Z', '#59a259');
+        break;
+      case 'mountain':
+        path('M -58 48 L -12 -54 L 22 -6 L 48 48 Z', '#6f6152');
+        path('M -12 -54 L 4 -24 L -24 -20 Z', '#f4f4f4');
+        path('M -58 48 L -30 10 L -10 48 Z', '#5a4e42');
+        break;
+      case 'hill':
+        path('M -58 32 C -30 -28, 30 -28, 58 32 Z', '#6f9153');
+        path('M -30 30 C -18 8, 18 8, 30 30 Z', '#5c7d43');
+        break;
+      case 'city':
+        path('M -34 44 L -34 -6 L -16 -6 L -16 44 Z', '#8a7a68');
+        path('M -10 44 L -10 -26 L 10 -26 L 10 44 Z', '#9c8a75');
+        path('M 16 44 L 16 -14 L 34 -14 L 34 44 Z', '#8a7a68');
+        path('M 0 -26 L 0 -46', null, '#5a4630', 4);
+        path('M 0 -46 L 24 -36 L 0 -30 Z', '#c0392b');
+        break;
+      case 'river':
+        if (cmd.points && cmd.points.length > 1) {
+          const local = cmd.points.map((pt) => [pt[0] - cmd.x, pt[1] - clampY(cmd.y)]);
+          const d = local.map((pt, i) => (i === 0 ? 'M' : 'L') + pt[0] + ' ' + pt[1]).join(' ');
+          path(d, null, '#3f7db0', 14);
+          path(d, null, '#6fb0e0', 5);
+        }
+        break;
+      default:
+        path('M 0 -44 L 44 44 L -44 44 Z', '#999999');
+    }
+    if (cmd.rotate) svg.style.transform = `rotate(${cmd.rotate}deg)`;
+    terrainLayer.appendChild(wrap);
+    return wrap;
+  }
+
+  // ── thought bubbles ───────────────────────────────────────────────
+  function makeBubble(cmd) {
+    const el = document.createElement('div');
+    el.className = 'bubble';
+    if (cmd.icon) {
+      const ic = document.createElement('iconify-icon');
+      ic.setAttribute('icon', cmd.icon);
+      ic.style.fontSize = '40px';
+      el.appendChild(ic);
+    }
+    if (cmd.text) {
+      const t = document.createElement('div');
+      t.textContent = cmd.text;
+      el.appendChild(t);
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'el';
+    wrap.style.transform = 'translate(-50%,-100%) scale(0.001)';
+    wrap.style.opacity = '0';
+    wrap.appendChild(el);
+    bubbleLayer.appendChild(wrap);
+    return wrap;
+  }
+
+  // ── element factory dispatcher ────────────────────────────────────
+  function makeEl(cmd) {
+    let wrap;
+    if (cmd.type === 'unit') wrap = renderUnit(cmd);
+    else if (cmd.type === 'terrain') wrap = renderTerrain(cmd);
+    else if (cmd.type === 'label') {
+      wrap = baseWrap();
+      const t = document.createElement('div');
+      t.className = 'map-label';
+      t.textContent = cmd.text || '';
+      t.style.fontSize = (cmd.size || 40) + 'px';
+      t.style.color = cmd.color || '#ffffff';
+      wrap.appendChild(t);
+      terrainLayer.appendChild(wrap);
+    } else {
+      wrap = baseWrap();
+      terrainLayer.appendChild(wrap);
+    }
+
+    const x = cmd.x !== undefined ? cmd.x : 540;
+    const y = clampY(cmd.y !== undefined ? cmd.y : 960);
+    wrap.style.left = x + 'px';
+    wrap.style.top  = y + 'px';
+
+    const rec = {
+      kind: cmd.type, wrap, x, y, scale: 1,
+      state: 'entering', animStart: null, animDur: cmd.duration || 0.5,
+      fromX: x, fromY: y, toX: x, toY: y, curve: 0,
+      fadeTarget: undefined, side: cmd.side, cmd,
+    };
+    els[cmd.id] = rec;
+    if (cmd.type === 'unit') units[cmd.id] = rec;
+    applyTransform(rec, 0.001, 0);
+    return rec;
+  }
+
+  function applyTransform(rec, scale, opacity) {
+    rec.wrap.style.transform = `translate(-50%,-50%) scale(${scale})`;
+    rec.wrap.style.opacity = String(opacity);
+  }
+
+  // ── territory fill ────────────────────────────────────────────────
+  function makeTerritoryFill(cmd) {
+    const region = regions[cmd.regionId];
+    if (!region) return null;
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+    p.setAttribute('points', region.points.map((pt) => pt.join(',')).join(' '));
+    p.setAttribute('fill', cmd.color || theme.accent);
+    p.setAttribute('opacity', '0');
+    territoryLayer.appendChild(p);
+    const rec = { kind: 'territoryFill', el: p, state: 'fading', animStart: null,
+      animDur: cmd.duration || 0.8, opacity: 0, targetOpacity: 0.5 };
+    els[cmd.id] = rec;
+    return rec;
+  }
+
+  // ── front line (hand-drawn dividing line, traces in) ────────────────
+  function makeFrontLine(cmd) {
+    const pts = cmd.points.map((pt) => [pt[0], clampY(pt[1])]);
+    const d = pts.map((pt, i) => (i === 0 ? 'M' : 'L') + pt[0] + ' ' + pt[1]).join(' ');
+    const el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    el.setAttribute('d', d);
+    el.setAttribute('fill', 'none');
+    el.setAttribute('stroke', cmd.color || '#ffffff');
+    el.setAttribute('stroke-width', cmd.strokeWidth || 9);
+    el.setAttribute('stroke-dasharray', '2 18');
+    el.setAttribute('stroke-linecap', 'round');
+    let length = 0;
+    for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i][0]-pts[i-1][0], pts[i][1]-pts[i-1][1]);
+    frontLayer.appendChild(el);
+    const rec = { kind: 'frontLine', el, length, state: 'drawing', animStart: null,
+      animDur: cmd.duration || 1.0, opacity: 1 };
+    els[cmd.id] = rec;
+    return rec;
+  }
+
+  // ── sweep arrow — cubic bezier, dual-stroke, filled head ────────────
+  const arrows = [];
+  function makeArrow(cmd) {
+    arrows.push({
+      id: cmd.id, x1: cmd.x1, y1: clampY(cmd.y1), x2: cmd.x2, y2: clampY(cmd.y2),
+      curve: cmd.curve !== undefined ? cmd.curve : 90, color: cmd.color || theme.accent,
+      strokeWidth: cmd.strokeWidth || 16, start: null, dur: cmd.duration || 0.8,
+      opacity: 1, gone: false,
+    });
+    els[cmd.id] = { kind: 'arrow', opacity: 1, state: 'drawing', animStart: null, animDur: cmd.duration || 0.8 };
+    return arrows[arrows.length - 1];
+  }
+
+  // ── Trigger engine (same contract as every other casing) ────────────
+  const commands = Array.isArray(DATA.commands) ? DATA.commands.slice() : [];
+  const wordCounts = {}, firedAt = {}, firedFlag = new Set();
+  let lastWordStart = null, lastT = 0;
+
+  function normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+  function triggerReady(cmd, t) {
+    const trg = cmd.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText); const occ = trg.occurrence || 1;
+      return wordCounts[want] === occ && cmd._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    if (trg.afterId !== undefined) {
+      const base = firedAt[trg.afterId];
+      return base !== undefined && t >= base + (trg.offset || 0);
+    }
+    return false;
+  }
+
+  function fire(cmd, t, tag) {
+    const key = cmd.id + '::' + commands.indexOf(cmd);
+    if (firedFlag.has(key)) return;
+    firedFlag.add(key);
+    if (cmd.id) firedAt[cmd.id] = t;
+    if (tag === 'fallback') console.log('[WarBoard] fallback-fired:', cmd.id || cmd.type, 'at t=' + t.toFixed(2));
+    runAction(cmd, t);
+  }
+
+  function runAction(cmd, t) {
+    switch (cmd.type) {
+      case 'unit': case 'label': {
+        const rec = makeEl(cmd); rec.animStart = t; break;
+      }
+      case 'terrain': { const rec = makeEl(cmd); rec.animStart = t; break; }
+      case 'moveUnit': {
+        const rec = units[cmd.target]; if (!rec) return;
+        rec.fromX = rec.x; rec.fromY = rec.y;
+        rec.toX = cmd.x; rec.toY = clampY(cmd.y);
+        rec.curve = cmd.curve || 0;
+        rec.state = 'moving'; rec.animStart = t; rec.animDur = cmd.duration || 1.2;
+        break;
+      }
+      case 'eliminateUnit': {
+        const rec = units[cmd.target]; if (!rec) return;
+        rec.elimStyle = cmd.style || 'burst';
+        rec.elimToward = cmd.toward || [rec.x + 300, rec.y];
+        rec.state = 'eliminating'; rec.animStart = t; rec.animDur = cmd.duration || 0.6;
+        break;
+      }
+      case 'thoughtBubble': {
+        const target = units[cmd.target]; if (!target) return;
+        const wrap = makeBubble(cmd);
+        bubbles.push({
+          wrap, target, offset: cmd.offset || [0, -120],
+          state: 'entering', animStart: t, animDur: 0.4,
+          holdSec: cmd.holdSec !== undefined ? cmd.holdSec : 2.2,
+        });
+        break;
+      }
+      case 'frontLine': { const rec = makeFrontLine(cmd); rec.animStart = t; break; }
+      case 'territoryFill': { const rec = makeTerritoryFill(cmd); if (rec) rec.animStart = t; break; }
+      case 'arrow': { const a = makeArrow(cmd); a.start = t; break; }
+      case 'replace': {
+        const rec = els[cmd.target]; if (!rec) return;
+        if (rec.kind === 'label') {
+          const t2 = rec.wrap.querySelector('.map-label');
+          if (t2 && cmd.text !== undefined) t2.textContent = cmd.text;
+        } else if (rec.kind === 'unit') {
+          const lbl = rec.wrap.querySelector('.unit-label');
+          if (lbl && cmd.label !== undefined) lbl.textContent = cmd.label;
+        }
+        break;
+      }
+      case 'moveTo': {
+        const rec = els[cmd.target]; if (!rec) return;
+        rec.fromX = rec.x; rec.fromY = rec.y;
+        rec.toX = cmd.x; rec.toY = clampY(cmd.y);
+        rec.state = 'moving'; rec.animStart = t; rec.animDur = cmd.duration || 0.6;
+        break;
+      }
+      case 'erase': {
+        const rec = els[cmd.target]; if (!rec) return;
+        rec.state = 'erasing'; rec.animStart = t; rec.animDur = cmd.duration || 0.4;
+        break;
+      }
+      case 'highlight': {
+        const rec = els[cmd.target]; if (!rec || !rec.wrap) return;
+        rec.state = 'highlighting'; rec.animStart = t; rec.animDur = cmd.holdSec || 0.6;
+        break;
+      }
+      case 'fadeGroup': {
+        (cmd.targets || []).forEach((id) => {
+          const rec = els[id]; if (!rec) return;
+          rec.fadeTarget = cmd.opacity !== undefined ? cmd.opacity : 0.28;
+          rec.fadeStart = t; rec.fadeDur = cmd.duration || 0.4;
+          rec.fadeFrom = rec.opacity !== undefined ? rec.opacity : 1;
+        });
+        break;
+      }
+      case 'camera': {
+        camState.fromScale = camState.scale; camState.fromX = camState.x; camState.fromY = camState.y;
+        camState.toScale = cmd.toScale !== undefined ? cmd.toScale : camState.scale;
+        camState.toX = cmd.toX !== undefined ? cmd.toX : camState.x;
+        camState.toY = cmd.toY !== undefined ? cmd.toY : camState.y;
+        camState.start = t; camState.dur = cmd.duration || 1.2; camState.animating = true;
+        break;
+      }
+      case 'clearAll': {
+        Object.values(els).forEach((rec) => { rec.state = 'erasing'; rec.animStart = t; rec.animDur = cmd.duration || 0.3; });
+        break;
+      }
+    }
+  }
+
+  const camState = { scale: 1, x: 0, y: 0, fromScale: 1, fromX: 0, fromY: 0, toScale: 1, toX: 0, toY: 0, start: 0, dur: 1, animating: false };
+
+  // ── per-frame updates ─────────────────────────────────────────────
+  function updateUnitsAndEls(t) {
+    Object.values(els).forEach((rec) => {
+      if (rec.kind === 'territoryFill') {
+        if (rec.state === 'fading' && rec.animStart !== null) {
+          const p = clamp01((t - rec.animStart) / rec.animDur);
+          rec.opacity = rec.targetOpacity * p;
+          rec.el.setAttribute('opacity', String(rec.opacity));
+          if (p >= 1) rec.state = 'idle';
+        } else if (rec.state === 'erasing') {
+          const p = clamp01((t - rec.animStart) / rec.animDur);
+          rec.el.setAttribute('opacity', String(rec.targetOpacity * (1 - p)));
+        }
+        return;
+      }
+      if (rec.kind === 'frontLine') {
+        if (rec.state === 'drawing' && rec.animStart !== null) {
+          const p = clamp01((t - rec.animStart) / rec.animDur);
+          rec.el.style.strokeDashoffset = String(rec.length * (1 - easeInOut(p)));
+          rec.el.style.strokeDasharray = rec.length + ' ' + rec.length;
+          if (p >= 1) { rec.state = 'idle'; rec.el.style.strokeDasharray = '2 18'; }
+        } else if (rec.state === 'erasing') {
+          const p = clamp01((t - rec.animStart) / rec.animDur);
+          rec.el.setAttribute('opacity', String(1 - p));
+        }
+        return;
+      }
+      if (rec.kind === 'arrow') return; // handled in updateArrows()
+      if (!rec.wrap) return;
+
+      if (rec.state === 'moving') {
+        const p = clamp01((t - rec.animStart) / rec.animDur), e = easeInOut(p);
+        let nx = rec.fromX + (rec.toX - rec.fromX) * e;
+        let ny = rec.fromY + (rec.toY - rec.fromY) * e;
+        if (rec.curve) {
+          const dx = rec.toX - rec.fromX, dy = rec.toY - rec.fromY;
+          const len = Math.hypot(dx, dy) || 1;
+          const px = -dy / len, py = dx / len;
+          const bow = Math.sin(p * Math.PI) * rec.curve;
+          nx += px * bow; ny += py * bow;
+        }
+        rec.x = nx; rec.y = ny;
+        rec.wrap.style.left = nx + 'px'; rec.wrap.style.top = ny + 'px';
+        if (p >= 1) { rec.state = 'idle'; rec.x = rec.toX; rec.y = rec.toY; }
+      } else if (rec.state === 'entering') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        applyTransform(rec, Math.max(0, easeOutBack(p)), clamp01(p * 1.4));
+        if (p >= 1) rec.state = 'idle';
+      } else if (rec.state === 'eliminating') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        if (rec.elimStyle === 'retreat') {
+          const nx = rec.x + (rec.elimToward[0] - rec.x) * p;
+          const ny = rec.y + (rec.elimToward[1] - rec.y) * p;
+          rec.wrap.style.left = nx + 'px'; rec.wrap.style.top = ny + 'px';
+          applyTransform(rec, 1, 1 - p);
+        } else {
+          applyTransform(rec, 1 + p * 0.6, 1 - p);
+        }
+        if (p >= 1) { rec.wrap.style.display = 'none'; rec.state = 'gone'; }
+      } else if (rec.state === 'erasing') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        applyTransform(rec, 1 - p * 0.4, 1 - p);
+        if (p >= 1) { rec.wrap.style.display = 'none'; rec.state = 'gone'; }
+      } else if (rec.state === 'highlighting') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        const glow = Math.sin(p * Math.PI) * 24;
+        rec.wrap.style.filter = `drop-shadow(0 0 ${glow}px ${theme.accent})`;
+        if (p >= 1) { rec.state = 'idle'; rec.wrap.style.filter = 'none'; }
+      }
+      if (rec.fadeTarget !== undefined) {
+        const p = clamp01((t - rec.fadeStart) / rec.fadeDur);
+        rec.opacity = rec.fadeFrom + (rec.fadeTarget - rec.fadeFrom) * easeInOut(p);
+        if (rec.state !== 'entering' && rec.state !== 'erasing' && rec.state !== 'eliminating') {
+          rec.wrap.style.opacity = String(rec.opacity);
+        }
+      }
+    });
+
+    if (camState.animating) {
+      const p = clamp01((t - camState.start) / camState.dur), e = easeInOut(p);
+      camState.scale = camState.fromScale + (camState.toScale - camState.fromScale) * e;
+      camState.x = camState.fromX + (camState.toX - camState.fromX) * e;
+      camState.y = camState.fromY + (camState.toY - camState.fromY) * e;
+      stageEl.style.transform = `translate(${camState.x}px,${camState.y}px) scale(${camState.scale})`;
+      if (p >= 1) camState.animating = false;
+    }
+  }
+
+  function updateBubbles(t) {
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+      const tx = b.target.x + b.offset[0], ty = clampY(b.target.y + b.offset[1]);
+      b.wrap.style.left = tx + 'px'; b.wrap.style.top = ty + 'px';
+
+      if (b.state === 'entering') {
+        const p = clamp01((t - b.animStart) / b.animDur);
+        b.wrap.style.transform = `translate(-50%,-100%) scale(${Math.max(0, easeOutBack(p))})`;
+        b.wrap.style.opacity = String(clamp01(p * 1.4));
+        if (p >= 1) { b.state = 'idle'; b.idleSince = t; }
+      } else if (b.state === 'idle') {
+        if (t - b.idleSince >= b.holdSec) { b.state = 'erasing'; b.animStart = t; b.animDur = 0.35; }
+      } else if (b.state === 'erasing') {
+        const p = clamp01((t - b.animStart) / b.animDur);
+        b.wrap.style.transform = `translate(-50%,-100%) scale(${1 - p * 0.3})`;
+        b.wrap.style.opacity = String(1 - p);
+        if (p >= 1) { b.wrap.style.display = 'none'; bubbles.splice(i, 1); }
+      }
+    }
+  }
+
+  // cubic bezier: bows through TWO control points offset perpendicular
+  // to the line, so the sweep reads as a hand-drawn tactical curve
+  // rather than a single-bow quadratic arc.
+  function arrowCubic(a, p) {
+    const dx = a.x2 - a.x1, dy = a.y2 - a.y1, len = Math.hypot(dx, dy) || 1;
+    const px = -dy / len, py = dx / len;
+    const c1x = a.x1 + dx * 0.33 + px * a.curve, c1y = a.y1 + dy * 0.33 + py * a.curve;
+    const c2x = a.x1 + dx * 0.66 + px * a.curve, c2y = a.y1 + dy * 0.66 + py * a.curve;
+    function bez(t) {
+      const mt = 1 - t;
+      const x = mt*mt*mt*a.x1 + 3*mt*mt*t*c1x + 3*mt*t*t*c2x + t*t*t*a.x2;
+      const y = mt*mt*mt*a.y1 + 3*mt*mt*t*c1y + 3*mt*t*t*c2y + t*t*t*a.y2;
+      return [x, y];
+    }
+    const full = `M ${a.x1} ${a.y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${a.x1+(a.x2-a.x1)*p} ${a.y1+(a.y2-a.y1)*p}`;
+    // approximate tangent near the tip for the arrowhead angle
+    const [ex, ey] = bez(p), [ex2, ey2] = bez(Math.max(0, p - 0.02));
+    const ang = Math.atan2(ey - ey2, ex - ex2);
+    return { d: full, tipX: ex, tipY: ey, ang };
+  }
+
+  function updateArrows(t) {
+    fxLayer.innerHTML = '';
+    arrows.forEach((a) => {
+      if (a.gone) return;
+      const rec = els[a.id];
+      if (rec && rec.state === 'erasing') {
+        const p = clamp01((t - rec.animStart) / rec.animDur);
+        a.opacity = 1 - p;
+        if (p >= 1) { a.gone = true; return; }
+      }
+      if (a.start === null) return;
+      const p = clamp01((t - a.start) / a.dur);
+      if (p <= 0) return;
+      const { d, tipX, tipY, ang } = arrowCubic(a, easeInOut(p));
+
+      // dual stroke: dark outline first, lighter fill stroke on top —
+      // reads as a bold, hand-painted tactical sweep
+      const outline = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      outline.setAttribute('d', d); outline.setAttribute('fill', 'none');
+      outline.setAttribute('stroke', '#151515'); outline.setAttribute('stroke-width', a.strokeWidth + 6);
+      outline.setAttribute('stroke-linecap', 'round'); outline.setAttribute('opacity', String(a.opacity * 0.9));
+      fxLayer.appendChild(outline);
+
+      const core = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      core.setAttribute('d', d); core.setAttribute('fill', 'none');
+      core.setAttribute('stroke', a.color); core.setAttribute('stroke-width', a.strokeWidth);
+      core.setAttribute('stroke-linecap', 'round'); core.setAttribute('opacity', String(a.opacity));
+      fxLayer.appendChild(core);
+
+      if (p > 0.7) {
+        const hp = a.strokeWidth * 2.4, hs = 0.5;
+        const hx1 = tipX - hp * Math.cos(ang - hs), hy1 = tipY - hp * Math.sin(ang - hs);
+        const hx2 = tipX - hp * Math.cos(ang + hs), hy2 = tipY - hp * Math.sin(ang + hs);
+        const head = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+        head.setAttribute('points', `${tipX},${tipY} ${hx1},${hy1} ${hx2},${hy2}`);
+        head.setAttribute('fill', a.color); head.setAttribute('stroke', '#151515');
+        head.setAttribute('stroke-width', 2); head.setAttribute('opacity', String(a.opacity));
+        fxLayer.appendChild(head);
+      }
+    });
+  }
+
+  // ── main frame handler ────────────────────────────────────────────
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+    lastT = t;
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm] || 0) + 1;
+      commands.forEach((cmd) => { if (cmd.trigger && cmd.trigger.wordText !== undefined) cmd._wordArmed = true; });
+    }
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (firedFlag.has(key)) return;
+      if (triggerReady(cmd, t)) fire(cmd, t);
+    });
+    updateUnitsAndEls(t);
+    updateBubbles(t);
+    updateArrows(t);
+  });
+
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null || t < sceneDur - 0.15) return;
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (!firedFlag.has(key)) fire(cmd, t, 'fallback');
+    });
+  });
+
+  document.body.setAttribute('data-ready', '1');
+})();
+</script>
+</body>
+</html>

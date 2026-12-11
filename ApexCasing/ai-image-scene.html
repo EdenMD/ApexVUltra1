@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/ai-image-scene.html
+  ─────────────────────────────────────────────────────────────────────────
+  Displays a single AI-generated image (passed in as base64 — no local
+  file path needed) full-bleed, animated with chainable, word-triggered
+  motion stages: zoom, pan, rotate, drift, pulse — in any sequence,
+  compounding naturally (e.g. zoom-in, THEN pan-left from the already-
+  zoomed-in state, THEN a small rotate). Same trigger engine pattern as
+  dot-map.html / math-latex-explainer.html (wordText / atSeconds /
+  afterId), so motion can start on the exact word being spoken.
+
+  This is intentionally config.js-fed, not engine-fed: config.js itself
+  does the image-gen API call (Pollinations, or anything else) and
+  hands the result to this template as base64 via layer.data. No engine
+  code involved — this is just an HTML file, same as every other
+  ApexCasing template.
+
+  window.__APEX_DATA__ shape:
+  {
+    imageBase64: string,       // required — raw base64, NO "data:" prefix
+    mimeType: string,          // optional, default 'image/png'
+    theme: { bg },             // optional, background behind the image
+    commands: [
+      {
+        id: string,
+        type: 'animate',
+        motion: 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right'
+              | 'pan-up' | 'pan-down' | 'rotate-cw' | 'rotate-ccw'
+              | 'drift' | 'drift-reverse' | 'pulse',
+        amount: number,        // meaning depends on motion — see table below
+        duration: number,      // seconds
+        trigger: { wordText/occurrence | atSeconds | afterId/offset },
+      }
+    ]
+  }
+
+  `amount` meaning per motion:
+    zoom-in / zoom-out   → extra scale fraction added/removed (0.15 = grows to 1.15x)
+    pan-left/right/up/down → fraction of image size to pan across (0.12 = 12%)
+    rotate-cw / rotate-ccw → degrees to rotate over the duration
+    drift / drift-reverse  → combined diagonal zoom+pan, amount scales both
+    pulse                  → peak scale bump then settles back (emphasis beat)
+
+  Motions COMPOUND: each new command's starting point is wherever the
+  previous one left off (scale/x/y/rotation), not a reset to identity —
+  so you can chain zoom-in → pan-left → rotate-cw and get one continuous
+  connected move, not three separate disjointed ones.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin:0; padding:0; width:1080px; height:1920px;
+    background: var(--bg,#000); overflow:hidden; }
+  #stage { position:relative; width:1080px; height:1920px; overflow:hidden; background: var(--bg,#000); }
+  #imgWrap { position:absolute; top:50%; left:50%; width:140%; height:140%;
+    transform: translate(-50%,-50%); }
+  #img { width:100%; height:100%; object-fit:cover; transform-origin:center;
+    will-change: transform; display:block; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="imgWrap"><img id="img" /></div></div>
+
+<script>
+(function () {
+  const DATA = window.__APEX_DATA__ || {};
+  const theme = Object.assign({ bg: '#000000' }, DATA.theme || {});
+  document.documentElement.style.setProperty('--bg', theme.bg);
+
+  const img = document.getElementById('img');
+
+  // ── Running transform state — each command starts from wherever the
+  // previous one ended, so motions compound instead of resetting. ──────
+  const state = { scale: 1, x: 0, y: 0, rot: 0 };
+  function applyTransform(scale, x, y, rot) {
+    img.style.transform = `scale(${scale}) translate(${x}%, ${y}%) rotate(${rot}deg)`;
+  }
+  applyTransform(state.scale, state.x, state.y, state.rot);
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  function easeInOut(p) { return p < 0.5 ? 2*p*p : 1 - Math.pow(-2*p+2, 2) / 2; }
+
+  // ── Target computation per motion type — reads FROM the state that
+  // was current when the command fired, writes a TO target. ───────────
+  function computeTarget(motion, amount, from) {
+    const to = { scale: from.scale, x: from.x, y: from.y, rot: from.rot };
+    switch (motion) {
+      case 'zoom-in':      to.scale = from.scale + amount; break;
+      case 'zoom-out':     to.scale = Math.max(0.5, from.scale - amount); break;
+      case 'pan-left':     to.x = from.x - amount * 100; break;
+      case 'pan-right':    to.x = from.x + amount * 100; break;
+      case 'pan-up':       to.y = from.y - amount * 100; break;
+      case 'pan-down':     to.y = from.y + amount * 100; break;
+      case 'rotate-cw':    to.rot = from.rot + amount; break;
+      case 'rotate-ccw':   to.rot = from.rot - amount; break;
+      case 'drift':        to.scale = from.scale + amount; to.x = from.x + amount * 60; to.y = from.y - amount * 40; break;
+      case 'drift-reverse':to.scale = from.scale + amount; to.x = from.x - amount * 60; to.y = from.y + amount * 40; break;
+      case 'pulse':        to.scale = from.scale + amount; break; // settles back down in updateActive
+      default:              break;
+    }
+    return to;
+  }
+
+  // ── Trigger engine — identical pattern to every other ApexCasing ────
+  const commands = Array.isArray(DATA.commands) ? DATA.commands.slice() : [];
+  const wordCounts = {}; const firedAt = {}; const firedFlag = new Set();
+  let lastWordStart = null;
+  let active = null; // { cmd, from, to, animStart, isPulse }
+
+  function normWord(w) { return String(w||'').toLowerCase().replace(/[^a-z0-9]/g,''); }
+  function triggerReady(cmd, t) {
+    const trg = cmd.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText); const occ = trg.occurrence || 1;
+      return wordCounts[want] === occ && cmd._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    if (trg.afterId !== undefined) {
+      const base = firedAt[trg.afterId];
+      return base !== undefined && t >= base + (trg.offset || 0);
+    }
+    return false;
+  }
+  function fire(cmd, t, tag) {
+    const key = cmd.id + '::' + commands.indexOf(cmd);
+    if (firedFlag.has(key)) return;
+    firedFlag.add(key); firedAt[cmd.id] = t;
+    if (tag === 'fallback') console.log('[AIImageScene] fallback-fired:', cmd.id, 'at t=' + t.toFixed(2));
+    if (cmd.type === 'animate') {
+      const from = { scale: state.scale, x: state.x, y: state.y, rot: state.rot };
+      const to = computeTarget(cmd.motion, cmd.amount || 0, from);
+      active = { cmd, from, to, animStart: t, isPulse: cmd.motion === 'pulse' };
+    }
+  }
+
+  function updateActive(t) {
+    if (!active) return;
+    const dur = active.cmd.duration || 1;
+    const p = clamp01((t - active.animStart) / dur);
+    const e = easeInOut(active.isPulse ? (p < 0.5 ? p * 2 : (1 - p) * 2) : p); // pulse: up then back down
+    const scale = active.from.scale + (active.to.scale - active.from.scale) * e;
+    const x     = active.from.x     + (active.to.x     - active.from.x)     * (active.isPulse ? 0 : e);
+    const y     = active.from.y     + (active.to.y     - active.from.y)     * (active.isPulse ? 0 : e);
+    const rot   = active.from.rot   + (active.to.rot   - active.from.rot)   * (active.isPulse ? 0 : e);
+    applyTransform(scale, x, y, rot);
+
+    if (p >= 1) {
+      // Commit final values as the new baseline for the NEXT command to build on.
+      state.scale = active.isPulse ? active.from.scale : active.to.scale;
+      state.x     = active.isPulse ? active.from.x     : active.to.x;
+      state.y     = active.isPulse ? active.from.y     : active.to.y;
+      state.rot   = active.isPulse ? active.from.rot   : active.to.rot;
+      applyTransform(state.scale, state.x, state.y, state.rot);
+      active = null;
+    }
+  }
+
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm] || 0) + 1;
+      commands.forEach((cmd) => { if (cmd.trigger && cmd.trigger.wordText !== undefined) cmd._wordArmed = true; });
+    }
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (firedFlag.has(key)) return;
+      if (triggerReady(cmd, t)) fire(cmd, t);
+    });
+    updateActive(t);
+  });
+
+  // Fallback pass — force-fire anything that never triggered, near scene end
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null || t < sceneDur - 0.15) return;
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (!firedFlag.has(key)) fire(cmd, t, 'fallback');
+    });
+  });
+
+  // ── Load the image, only mark ready once it's actually decoded ──────
+  const mime = DATA.mimeType || 'image/png';
+  if (DATA.imageBase64) {
+    img.onload = () => document.body.setAttribute('data-ready', '1');
+    img.onerror = () => {
+      console.warn('[AIImageScene] image failed to decode, showing background only');
+      document.body.setAttribute('data-ready', '1');
+    };
+    img.src = `data:${mime};base64,${DATA.imageBase64}`;
+  } else {
+    console.warn('[AIImageScene] no imageBase64 in DATA — background only');
+    document.body.setAttribute('data-ready', '1');
+  }
+})();
+</script>
+</body>
+</html>

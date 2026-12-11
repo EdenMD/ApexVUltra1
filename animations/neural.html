@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1080, height=1920">
+<title>Neural</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    background: #000000;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 1080px;
+    height: 1920px;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+canvas.width  = 1080;
+canvas.height = 1920;
+
+// ── Config ──────────────────────────────────────────────
+const NODE_COUNT     = 80;
+const MAX_DIST       = 220;
+const NODE_SPEED     = 0.35;
+const PULSE_INTERVAL = 1800;   // ms between signal pulses
+const BG_COLOR       = '#000000';
+const NODE_COLOR     = 'rgba(180, 30, 30,';
+const EDGE_COLOR     = 'rgba(160, 20, 20,';
+const PULSE_COLOR    = '#ff3b3b';
+
+// ── Node ────────────────────────────────────────────────
+class Node {
+  constructor() {
+    this.reset();
+    // Start scattered across canvas
+    this.x = Math.random() * canvas.width;
+    this.y = Math.random() * canvas.height;
+  }
+  reset() {
+    this.x    = Math.random() * canvas.width;
+    this.y    = Math.random() * canvas.height;
+    this.vx   = (Math.random() - 0.5) * NODE_SPEED;
+    this.vy   = (Math.random() - 0.5) * NODE_SPEED;
+    this.r    = Math.random() * 2.5 + 1.2;
+    this.base = this.r;
+    this.pulse = 0;  // 0–1 pulse animation
+  }
+  update() {
+    this.x += this.vx;
+    this.y += this.vy;
+    // Wrap around edges softly
+    if (this.x < -20)          this.x = canvas.width + 20;
+    if (this.x > canvas.width + 20)  this.x = -20;
+    if (this.y < -20)          this.y = canvas.height + 20;
+    if (this.y > canvas.height + 20) this.y = -20;
+    // Gentle direction drift
+    this.vx += (Math.random() - 0.5) * 0.02;
+    this.vy += (Math.random() - 0.5) * 0.02;
+    // Clamp speed
+    const spd = Math.sqrt(this.vx*this.vx + this.vy*this.vy);
+    if (spd > NODE_SPEED * 1.8) {
+      this.vx = (this.vx / spd) * NODE_SPEED * 1.8;
+      this.vy = (this.vy / spd) * NODE_SPEED * 1.8;
+    }
+    // Pulse decay
+    if (this.pulse > 0) this.pulse -= 0.04;
+    this.r = this.base + this.pulse * 3;
+  }
+  draw() {
+    const alpha = 0.55 + this.pulse * 0.45;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+    ctx.fillStyle = NODE_COLOR + alpha + ')';
+    ctx.fill();
+    // Glow on pulse
+    if (this.pulse > 0.1) {
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.r + 6 * this.pulse, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 59, 59,' + (this.pulse * 0.25) + ')';
+      ctx.fill();
+    }
+  }
+}
+
+// ── Signal pulse travelling along an edge ───────────────
+class Signal {
+  constructor(from, to) {
+    this.from     = from;
+    this.to       = to;
+    this.progress = 0;
+    this.speed    = 0.012 + Math.random() * 0.010;
+    this.done     = false;
+  }
+  update() {
+    this.progress += this.speed;
+    if (this.progress >= 1) {
+      this.done = true;
+      this.to.pulse = 1.0;
+    }
+  }
+  draw() {
+    const x = this.from.x + (this.to.x - this.from.x) * this.progress;
+    const y = this.from.y + (this.to.y - this.from.y) * this.progress;
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = PULSE_COLOR;
+    ctx.fill();
+    // Trail
+    ctx.beginPath();
+    ctx.arc(x, y, 8, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,59,59,0.18)';
+    ctx.fill();
+  }
+}
+
+// ── Init ────────────────────────────────────────────────
+const nodes   = Array.from({ length: NODE_COUNT }, () => new Node());
+let signals   = [];
+let lastPulse = 0;
+
+function spawnPulse(now) {
+  // Pick a random source node
+  const src = nodes[Math.floor(Math.random() * nodes.length)];
+  src.pulse  = 1.0;
+  // Find neighbours and fire signals to 1–3 of them
+  const neighbours = nodes.filter(n => {
+    if (n === src) return false;
+    const dx = n.x - src.x, dy = n.y - src.y;
+    return Math.sqrt(dx*dx + dy*dy) < MAX_DIST;
+  });
+  const count = Math.min(neighbours.length, 1 + Math.floor(Math.random() * 3));
+  for (let i = 0; i < count; i++) {
+    const target = neighbours[Math.floor(Math.random() * neighbours.length)];
+    signals.push(new Signal(src, target));
+  }
+}
+
+// ── Render loop ─────────────────────────────────────────
+function draw(now) {
+  requestAnimationFrame(draw);
+
+  // Background — slight fade trail for motion blur feel
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Draw edges
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const dx   = nodes[j].x - nodes[i].x;
+      const dy   = nodes[j].y - nodes[i].y;
+      const dist = Math.sqrt(dx*dx + dy*dy);
+      if (dist < MAX_DIST) {
+        const alpha = (1 - dist / MAX_DIST) * 0.22;
+        ctx.beginPath();
+        ctx.moveTo(nodes[i].x, nodes[i].y);
+        ctx.lineTo(nodes[j].x, nodes[j].y);
+        ctx.strokeStyle = EDGE_COLOR + alpha + ')';
+        ctx.lineWidth   = 1;
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Update and draw nodes
+  nodes.forEach(n => { n.update(); n.draw(); });
+
+  // Update and draw signals
+  signals.forEach(s => { s.update(); s.draw(); });
+  signals = signals.filter(s => !s.done);
+
+  // Spawn new pulses on interval
+  if (now - lastPulse > PULSE_INTERVAL) {
+    spawnPulse(now);
+    lastPulse = now;
+    // Cascade second pulse after short delay
+    setTimeout(() => spawnPulse(performance.now()), 320);
+  }
+}
+
+// Kick off
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>

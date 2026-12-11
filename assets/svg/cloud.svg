@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 120">
+  <path d="M50 90
+           C20 90, 10 65, 32 52
+           C28 30, 55 18, 72 32
+           C80 12, 115 12, 125 32
+           C150 25, 175 42, 168 62
+           C195 65, 195 90, 168 90
+           Z"
+        fill="#ffffff" stroke="#cfd8e3" stroke-width="2" />
+</svg>

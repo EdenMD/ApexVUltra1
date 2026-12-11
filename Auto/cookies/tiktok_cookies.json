@@ -1,0 +1,75 @@
+[
+  {
+    "name":     "sessionid",
+    "value":    "5a567af07f603cbc8e46227d993bddff",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": true
+  },
+  {
+    "name":     "tt_csrf_token",
+    "value":    "7xTmfYhw-H7_7-LpWiXE9b7W5ehYhjwE5dlQ",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": false
+  },
+  {
+    "name":     "ttwid",
+    "value":    "1%7CeZERqefVfNSxp6Vs0k54J1zjUfTDFP3NHu3BJ-qc7IA%7C1782638943%7C3c719329603b8de91f6f5649633a762576eb8c4dd4559d9bf46a8da77de082ec",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": false
+  },
+  {
+    "name":     "msToken",
+    "value":    "N7LASCNduT6MFKDLSaiuR15BDBrkwLSfgTQjm5ohiQt3j_LV5QXu2TXxXvUWK3od1GD-2K9DYlRIqbZhHK3QSXUuRkTI5JH12kGMaVNecIB7iKfjFKmF4rbf894yWm5GACHj12edid0xyA==",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": false
+  },
+
+  {
+    "name":     "sid_guard",
+    "value":    "5a567af07f603cbc8e46227d993bddff%7C1782567114%7C15551999%7CThu%2C+24-Dec-2026+13%3A31%3A53+GMT",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": true
+  },
+  {
+    "name":     "uid_tt",
+    "value":    "cbd83d5de58cb7593ee930d557ec481296f95f2e7e4cd1caa8f1d596f55153f2",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": true
+  },
+  {
+    "name":     "uid_tt_ss",
+    "value":    "cbd83d5de58cb7593ee930d557ec481296f95f2e7e4cd1caa8f1d596f55153f2",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": true
+  },
+  {
+    "name":     "sid_tt",
+    "value":    "5a567af07f603cbc8e46227d993bddff",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": true
+  },
+  {
+    "name":     "sessionid_ss",
+    "value":    "5a567af07f603cbc8e46227d993bddff",
+    "domain":   ".tiktok.com",
+    "path":     "/",
+    "secure":   true,
+    "httpOnly": true
+  }
+]

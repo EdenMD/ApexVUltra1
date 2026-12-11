@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/timeline-scene.html
+  ─────────────────────────────────────────────────────────────────────────
+  A vertical chronological timeline — dated events appear one at a time as
+  they're spoken, and the camera pans down the timeline as new events land,
+  creating a "scrolling through history" effect. Good for any documentary
+  passage that walks through a sequence of dated events (this was built
+  for a nuclear-taboo history montage: 1945 → 1962 → 1983 → today).
+
+  Same word-triggered engine as every other ApexCasing template. Stays
+  within the SAFE_BOTTOM caption band (1620px) — all text sits well above
+  that, timeline line itself can run the full height since it's just a
+  thin line, not a caption collision risk.
+
+  window.__APEX_DATA__ shape:
+  {
+    theme: { bg, text, muted, lineColor, dotColor, activeColor },
+    startYear: number, endYear: number,   // defines the vertical axis
+    commands: [
+      {
+        id: string, type: 'event',
+        year: number,          // required — position on the axis
+        label: string,         // required — e.g. "CUBAN MISSILE CRISIS"
+        sublabel: string,      // optional — smaller line under the label
+        trigger: { wordText/occurrence | atSeconds | afterId/offset },
+      }
+    ]
+  }
+
+  Each event: a dot pops onto the line at its year's position, the label
+  fades in beside it, and the camera eases so that dot settles about 60%
+  down the viewport — leaving the timeline visibly continuing below,
+  which is what sells the "still more history coming" feel. Later events
+  push the camera further down; earlier ones stay visible above, slightly
+  dimmed, like a real scroll-back-through-time effect.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin:0; padding:0; width:1080px; height:1920px; overflow:hidden;
+    background: var(--bg,#05070d); font-family: Arial, sans-serif; }
+  #stage { position:relative; width:1080px; height:1920px; overflow:hidden; background: var(--bg,#05070d); }
+  #camera { position:absolute; left:0; top:0; width:1080px; will-change:transform; }
+  #trackLine { position:absolute; left:120px; top:0; width:4px; background: var(--line,rgba(255,255,255,0.18)); }
+  .event { position:absolute; left:0; top:0; width:1080px; }
+  .dot { position:absolute; left:120px; top:0; width:26px; height:26px; border-radius:50%;
+    transform: translate(-50%,-50%) scale(0); background: var(--dot,#ff3b5c);
+    box-shadow: 0 0 18px var(--dot,#ff3b5c); transition: transform 0.5s cubic-bezier(.34,1.56,.64,1); }
+  .dot.active { background: var(--active,#ffb703); box-shadow: 0 0 24px var(--active,#ffb703); }
+  .yearLabel { position:absolute; left:170px; top:0; transform: translateY(-50%);
+    font-weight:900; font-size:44px; color: var(--text,#ffffff); opacity:0;
+    transition: opacity 0.5s ease, transform 0.5s ease; }
+  .eventLabel { position:absolute; left:170px; top:52px; transform: translateY(-50%);
+    font-weight:800; font-size:30px; color: var(--text,#ffffff); opacity:0; max-width:760px;
+    letter-spacing:1px; transition: opacity 0.5s ease 0.1s; }
+  .subLabel { position:absolute; left:170px; top:92px; transform: translateY(-50%);
+    font-weight:400; font-size:24px; color: var(--muted,rgba(255,255,255,0.6)); opacity:0; max-width:760px;
+    transition: opacity 0.5s ease 0.2s; }
+  #vignette { position:absolute; top:0; left:0; width:1080px; height:1920px; pointer-events:none;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,0.5) 100%); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="camera">
+    <div id="trackLine"></div>
+  </div>
+  <div id="vignette"></div>
+</div>
+
+<script>
+(function () {
+  const DATA = window.__APEX_DATA__ || {};
+  const theme = Object.assign({
+    bg: '#05070d', text: '#ffffff', muted: 'rgba(255,255,255,0.6)',
+    lineColor: 'rgba(255,255,255,0.18)', dotColor: '#ff3b5c', activeColor: '#ffb703',
+  }, DATA.theme || {});
+  document.documentElement.style.setProperty('--bg', theme.bg);
+  document.documentElement.style.setProperty('--text', theme.text);
+  document.documentElement.style.setProperty('--muted', theme.muted);
+  document.documentElement.style.setProperty('--line', theme.lineColor);
+  document.documentElement.style.setProperty('--dot', theme.dotColor);
+  document.documentElement.style.setProperty('--active', theme.activeColor);
+
+  const startYear = DATA.startYear ?? 1900;
+  const endYear = DATA.endYear ?? new Date().getFullYear();
+  const PX_PER_YEAR = 90; // vertical spacing along the track
+  const totalHeight = Math.max(1920, (endYear - startYear) * PX_PER_YEAR + 400);
+
+  const camera = document.getElementById('camera');
+  const trackLine = document.getElementById('trackLine');
+  trackLine.style.height = totalHeight + 'px';
+
+  function yearToY(year) {
+    return 200 + (year - startYear) * PX_PER_YEAR;
+  }
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  function easeInOut(p) { return p < 0.5 ? 2*p*p : 1 - Math.pow(-2*p+2, 2) / 2; }
+
+  let camY = 0; // current camera translateY (negative = scrolled down)
+  let flight = null; // { fromY, toY, animStart, duration }
+  const dotEls = []; // previously-placed dots, dimmed as new ones arrive
+
+  function setCamera(y) { camera.style.transform = `translateY(${y}px)`; }
+  setCamera(0);
+
+  // ── Trigger engine — same pattern as every other ApexCasing template ──
+  const commands = Array.isArray(DATA.commands) ? DATA.commands.slice() : [];
+  const wordCounts = {}; const firedAt = {}; const firedFlag = new Set();
+  let lastWordStart = null;
+
+  function normWord(w) { return String(w||'').toLowerCase().replace(/[^a-z0-9]/g,''); }
+  function triggerReady(cmd, t) {
+    const trg = cmd.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText); const occ = trg.occurrence || 1;
+      return wordCounts[want] === occ && cmd._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    if (trg.afterId !== undefined) {
+      const base = firedAt[trg.afterId];
+      return base !== undefined && t >= base + (trg.offset || 0);
+    }
+    return false;
+  }
+
+  function placeEvent(cmd, t) {
+    const y = yearToY(cmd.year);
+    const wrap = document.createElement('div');
+    wrap.className = 'event';
+    wrap.style.transform = `translateY(${y}px)`;
+
+    const dot = document.createElement('div'); dot.className = 'dot active';
+    const yearLabel = document.createElement('div'); yearLabel.className = 'yearLabel'; yearLabel.textContent = cmd.year;
+    const eventLabel = document.createElement('div'); eventLabel.className = 'eventLabel'; eventLabel.textContent = cmd.label || '';
+    wrap.appendChild(dot); wrap.appendChild(yearLabel); wrap.appendChild(eventLabel);
+
+    if (cmd.sublabel) {
+      const sub = document.createElement('div'); sub.className = 'subLabel'; sub.textContent = cmd.sublabel;
+      wrap.appendChild(sub);
+    }
+
+    camera.appendChild(wrap);
+
+    // pop the dot, fade the labels in, on the next frame so the CSS transition fires
+    requestAnimationFrame(() => {
+      dot.style.transform = 'translate(-50%,-50%) scale(1)';
+      yearLabel.style.opacity = '1';
+      eventLabel.style.opacity = '1';
+      const sub = wrap.querySelector('.subLabel'); if (sub) sub.style.opacity = '1';
+    });
+
+    // dim any previous "active" dot down to a normal dot — only the newest stays highlighted
+    dotEls.forEach((d) => d.classList.remove('active'));
+    dotEls.push(dot);
+
+    // camera flies so this event settles ~60% down the viewport
+    const targetY = -(y - 1920 * 0.6);
+    flight = { fromY: camY, toY: targetY, animStart: t, duration: 1.6 };
+  }
+
+  function fire(cmd, t, tag) {
+    const key = cmd.id + '::' + commands.indexOf(cmd);
+    if (firedFlag.has(key)) return;
+    firedFlag.add(key); firedAt[cmd.id] = t;
+    if (tag === 'fallback') console.log('[TimelineScene] fallback-fired:', cmd.id, 'at t=' + t.toFixed(2));
+    if (cmd.type === 'event') placeEvent(cmd, t);
+  }
+
+  function updateCamera(t) {
+    if (!flight) return;
+    const p = clamp01((t - flight.animStart) / flight.duration);
+    const e = easeInOut(p);
+    camY = flight.fromY + (flight.toY - flight.fromY) * e;
+    setCamera(camY);
+    if (p >= 1) flight = null;
+  }
+
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm] || 0) + 1;
+      commands.forEach((cmd) => { if (cmd.trigger && cmd.trigger.wordText !== undefined) cmd._wordArmed = true; });
+    }
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (firedFlag.has(key)) return;
+      if (triggerReady(cmd, t)) fire(cmd, t);
+    });
+    updateCamera(t);
+  });
+
+  // Fallback pass — force-fire anything that never triggered, near scene end
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null || t < sceneDur - 0.15) return;
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (!firedFlag.has(key)) fire(cmd, t, 'fallback');
+    });
+  });
+
+  document.body.setAttribute('data-ready', '1');
+})();
+</script>
+</body>
+</html>

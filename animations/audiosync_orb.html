@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  html, body { margin: 0; padding: 0; background: #060010; overflow: hidden; }
+  #wrap {
+    width: 1080px; height: 700px;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+  }
+  #orb {
+    width: 220px; height: 220px; border-radius: 50%;
+    background: radial-gradient(circle, #ff4400, #ff000055);
+    transition: transform 0.05s ease-out, box-shadow 0.05s ease-out;
+  }
+  #orb.kick { box-shadow: 0 0 90px #ff4400; }
+  #word {
+    margin-top: 48px;
+    font-family: 'Arial Black', sans-serif;
+    font-size: 72px;
+    font-weight: 900;
+    color: #fff;
+    text-shadow: 0 4px 20px rgba(0,0,0,0.6);
+    min-height: 90px;
+  }
+  #ready-flag { display: none; } /* toggled to signal waitFor: '#ready-flag' */
+</style>
+</head>
+<body>
+  <div id="wrap">
+    <div id="orb"></div>
+    <div id="word"></div>
+  </div>
+  <div id="ready-flag"></div>
+
+  <script>
+    const orb  = document.getElementById('orb');
+    const word = document.getElementById('word');
+
+    // Signal the recorder we're ready to receive frame events (waitFor target).
+    document.getElementById('ready-flag').style.display = 'block';
+
+    window.addEventListener('apexframe', (e) => {
+      const { amplitude, bgAmplitude, beat, word: w } = e.detail;
+
+      // Orb pulses with combined TTS + music energy.
+      const energy = Math.max(amplitude, bgAmplitude * 0.6);
+      orb.style.transform = `scale(${0.75 + energy * 0.7})`;
+
+      // Beat flash on kick.
+      if (beat === 'kick') {
+        orb.classList.add('kick');
+        setTimeout(() => orb.classList.remove('kick'), 90);
+      } else if (beat !== 'kick') {
+        // no-op; class removal handled by timeout above
+      }
+
+      // Live word display, synced to TTS timing.
+      if (w) word.textContent = w.toUpperCase();
+    });
+  </script>
+</body>
+</html>

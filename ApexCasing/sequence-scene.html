@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/sequence-scene.html
+  ─────────────────────────────────────────────────────────────────────────
+  Multiple images shown in sequence within ONE continuous scene/TTS take
+  (fixes the "pitch resets at every new TTS chunk" problem — one Kokoro
+  inference instead of many small ones), each one switching in on a real
+  spoken word rather than a guessed timestamp, each animating with its
+  own Ken Burns motion computed relative to ITS OWN on-screen window —
+  not the whole scene's timeline (which is what the native `image` layer
+  does, and why stacking native image layers with enterAt/exitAt inside
+  one scene doesn't work: native kenBurns progress is sceneT/sceneDur,
+  so a layer that only becomes visible partway through the scene gets a
+  tiny, oddly-offset slice of its motion curve instead of a full sweep).
+
+  Config.js downloads each image and passes it as base64 (same pattern
+  as ai-image-scene.html) — no engine code touched, this is just an
+  HTML file like every other ApexCasing template.
+
+  window.__APEX_DATA__ shape:
+  {
+    theme: { bg },
+    images: [
+      {
+        id: string,
+        imageBase64: string,      // required (or `src` for a direct URL instead)
+        mimeType: string,         // optional, default 'image/png'
+        kenBurns: 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right'
+                | 'pan-up' | 'pan-down' | 'drift' | 'drift-reverse' | 'pulse',
+        kenBurnsAmount: number,   // same meaning as native kenBurnsAmount
+        crossfade: number,        // seconds, default 0.4 — fade-in duration
+        tau: number,              // optional, default 3.5 — how fast the
+                                   // zoom/pan eases toward its target; lower
+                                   // = faster-feeling motion
+        trigger: { wordText/occurrence | atSeconds },
+      }
+    ]
+  }
+
+  Each image stays visible (and keeps easing) from the moment its own
+  trigger fires until the NEXT image's trigger fires — there's no exitAt
+  to set by hand, the engine figures the boundary out live from actual
+  word timing. The last image just holds to the end of the scene.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin:0; padding:0; width:1080px; height:1920px; overflow:hidden; background: var(--bg,#000); }
+  #stage { position:relative; width:1080px; height:1920px; overflow:hidden; background: var(--bg,#000); }
+  .slot { position:absolute; top:50%; left:50%; width:140%; height:140%;
+    transform: translate(-50%,-50%); opacity:0; }
+  .slot img { width:100%; height:100%; object-fit:cover; transform-origin:center;
+    will-change:transform; display:block; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<script>
+(function () {
+  const DATA = window.__APEX_DATA__ || {};
+  const theme = Object.assign({ bg: '#000000' }, DATA.theme || {});
+  document.documentElement.style.setProperty('--bg', theme.bg);
+
+  const stage = document.getElementById('stage');
+  const images = Array.isArray(DATA.images) ? DATA.images.slice() : [];
+
+  // ── Pre-create hidden DOM slots for every image, start loading immediately ──
+  const els = []; // { entry, wrap, img, fireT }
+  let readyCount = 0;
+
+  function markReadyIfDone() {
+    if (images.length === 0 || readyCount >= images.length) {
+      document.body.setAttribute('data-ready', '1');
+    }
+  }
+
+  images.forEach((entry) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'slot';
+    const img = document.createElement('img');
+    const mime = entry.mimeType || 'image/png';
+    img.onload = () => { readyCount++; markReadyIfDone(); };
+    img.onerror = () => { console.warn('[SequenceScene] image failed to decode:', entry.id); readyCount++; markReadyIfDone(); };
+    if (entry.imageBase64) img.src = `data:${mime};base64,${entry.imageBase64}`;
+    else if (entry.src) img.src = entry.src;
+    else { console.warn('[SequenceScene] image entry has neither imageBase64 nor src:', entry.id); readyCount++; }
+    wrap.appendChild(img);
+    stage.appendChild(wrap);
+    els.push({ entry, wrap, img, fireT: null });
+  });
+  markReadyIfDone();
+
+  // ── Trigger engine — same pattern as every other ApexCasing template ──
+  const wordCounts = {}; const firedAt = {}; const firedFlag = new Set();
+  let lastWordStart = null;
+
+  function normWord(w) { return String(w||'').toLowerCase().replace(/[^a-z0-9]/g,''); }
+  function triggerReady(entry, t) {
+    const trg = entry.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText); const occ = trg.occurrence || 1;
+      return wordCounts[want] === occ && entry._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    return false;
+  }
+
+  function fire(entry, idx, t, tag) {
+    const key = entry.id + '::' + idx;
+    if (firedFlag.has(key)) return;
+    firedFlag.add(key); firedAt[entry.id] = t;
+    if (tag === 'fallback') console.log('[SequenceScene] fallback-fired:', entry.id, 'at t=' + t.toFixed(2));
+    const el = els[idx];
+    el.fireT = t;
+    el.wrap.style.zIndex = String(idx + 1); // later images layer on top → natural cross-dissolve
+    el.wrap.style.transition = `opacity ${entry.crossfade ?? 0.4}s ease`;
+    el.wrap.style.opacity = '1';
+  }
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  // Duration-agnostic easing: approaches its target smoothly whether the
+  // image ends up on screen for 4 seconds or 14 — no fixed endpoint needed,
+  // since we don't know how long it'll stay up until the NEXT one fires.
+  function applyMotion(el, entry, localT) {
+    const amount = entry.kenBurnsAmount ?? 0.15;
+    const tau = entry.tau ?? 3.5;
+    const ep = 1 - Math.exp(-Math.max(0, localT) / tau);
+    let scale = 1, x = 0, y = 0;
+    switch (entry.kenBurns) {
+      case 'zoom-in':       scale = 1 + amount * ep; break;
+      case 'zoom-out':      scale = (1 + amount) - amount * ep; break;
+      case 'pan-left':      x = -amount * 100 * ep; scale = 1 + amount * 0.3; break;
+      case 'pan-right':     x =  amount * 100 * ep; scale = 1 + amount * 0.3; break;
+      case 'pan-up':        y = -amount * 100 * ep; scale = 1 + amount * 0.3; break;
+      case 'pan-down':      y =  amount * 100 * ep; scale = 1 + amount * 0.3; break;
+      case 'drift':         scale = 1 + amount * ep; x =  amount * 60 * ep; y = -amount * 40 * ep; break;
+      case 'drift-reverse': scale = 1 + amount * ep; x = -amount * 60 * ep; y =  amount * 40 * ep; break;
+      case 'pulse': {
+        const pd = entry.pulseDuration ?? 1.0;
+        const pp = clamp01(localT / pd);
+        const pe = pp < 0.5 ? 2*pp*pp : 1 - Math.pow(-2*pp+2, 2) / 2;
+        scale = 1 + amount * Math.sin(pe * Math.PI);
+        break;
+      }
+      default: break;
+    }
+    el.img.style.transform = `scale(${scale}) translate(${x}%, ${y}%)`;
+  }
+
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm] || 0) + 1;
+      images.forEach((entry) => { if (entry.trigger && entry.trigger.wordText !== undefined) entry._wordArmed = true; });
+    }
+    images.forEach((entry, idx) => {
+      const key = entry.id + '::' + idx;
+      if (firedFlag.has(key)) return;
+      if (triggerReady(entry, t)) fire(entry, idx, t);
+    });
+    els.forEach((el) => {
+      if (el.fireT === null) return;
+      applyMotion(el, el.entry, t - el.fireT);
+    });
+  });
+
+  // Fallback — force-fire anything whose trigger word never matched, near scene end
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null || t < sceneDur - 0.15) return;
+    images.forEach((entry, idx) => {
+      const key = entry.id + '::' + idx;
+      if (!firedFlag.has(key)) fire(entry, idx, t, 'fallback');
+    });
+  });
+})();
+</script>
+</body>
+</html>

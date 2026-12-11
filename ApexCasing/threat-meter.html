@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/threat-meter.html
+  ─────────────────────────────────────────────────────────────────────────
+  A word-triggered semi-circular gauge — needle sweeps from 0 to a target
+  value on cue, big number reveals underneath. Same audioSync trigger
+  pattern as the math templates (wordText/occurrence, afterId chains,
+  fallback safety net) but deliberately lean: no KaTeX, just SVG + text,
+  since a threat score doesn't need equation rendering.
+
+  window.__APEX_DATA__ shape:
+  {
+    theme: { bg, bg2, ringBg, low, mid, high, text, muted, accent },
+    headline:  string,          // static, shown at load — e.g. "#5: VOICE CLONING SCAMS"
+    factLine:  string,          // static, shown at load — the real, sourced stat
+    label: string,             // e.g. "THREAT LEVEL"
+    max: number,                // gauge scale max (default 10)
+    commands: [
+      {
+        id: string, type: 'sweep',
+        value: number,           // 0..max, where the needle lands
+        subtext: string,         // optional line under the number
+        trigger: { wordText/occurrence | atSeconds | afterId/offset },
+        duration: number,        // sweep length, seconds (default 1.1)
+      }
+    ]
+  }
+  Only one gauge per file instance is expected (one sweep visible at a
+  time) — fired commands after the first just re-sweep to a new value,
+  which is exactly what you want for "here's how bad this one is."
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin:0; padding:0; width:1080px; height:1920px;
+    background:linear-gradient(160deg, var(--bg,#0a0a12), var(--bg2,#160810)); overflow:hidden; font-family:Arial, sans-serif; }
+  #stage { position:relative; width:1080px; height:1920px; }
+  #headline { position:absolute; top:180px; left:0; width:1080px; text-align:center;
+    font-family:'Arial Black', sans-serif; font-weight:900; font-size:56px; color:var(--text,#fff); line-height:1.25; }
+  #factLine { position:absolute; top:420px; left:90px; width:900px; text-align:center;
+    font-size:34px; color:var(--muted,rgba(255,255,255,0.6)); line-height:1.4; }
+  #gaugeWrap { position:absolute; top:700px; left:140px; width:800px; height:500px; }
+  #bigNum { position:absolute; top:1180px; left:0; width:1080px; text-align:center;
+    font-family:'Arial Black', sans-serif; font-weight:900; font-size:150px; color:var(--text,#fff);
+    opacity:0; transform:scale(0.5); }
+  #subtext { position:absolute; top:1380px; left:0; width:1080px; text-align:center;
+    font-size:36px; color:var(--muted,rgba(255,255,255,0.55)); opacity:0; }
+  #labelTxt { position:absolute; top:520px; left:0; width:1080px; text-align:center;
+    font-weight:800; font-size:40px; letter-spacing:2px; color:var(--muted,rgba(255,255,255,0.55)); text-transform:uppercase; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="headline"></div>
+  <div id="factLine"></div>
+  <div id="labelTxt"></div>
+  <div id="gaugeWrap"><svg id="gaugeSvg" viewBox="0 0 800 460"></svg></div>
+  <div id="bigNum"></div>
+  <div id="subtext"></div>
+</div>
+<div id="ready-flag" style="display:none"></div>
+
+<script>
+(function () {
+  const DATA = window.__APEX_DATA__ || {};
+  const theme = Object.assign({
+    bg: '#0a0a12', bg2: '#160810', ringBg: 'rgba(255,255,255,0.12)',
+    low: '#57cc99', mid: '#ffb703', high: '#ff3b5c',
+    text: '#ffffff', muted: 'rgba(255,255,255,0.55)', accent: '#ff3b5c',
+  }, DATA.theme || {});
+  document.documentElement.style.setProperty('--bg', theme.bg);
+  document.documentElement.style.setProperty('--bg2', theme.bg2);
+  document.documentElement.style.setProperty('--text', theme.text);
+  document.documentElement.style.setProperty('--muted', theme.muted);
+
+  const MAX = DATA.max || 10;
+  document.getElementById('labelTxt').textContent = DATA.label || 'THREAT LEVEL';
+  document.getElementById('headline').textContent = DATA.headline || '';
+  document.getElementById('factLine').textContent = DATA.factLine || '';
+
+  const svg = document.getElementById('gaugeSvg');
+  const CX = 400, CY = 400, R = 320;
+  const START = Math.PI, END = 0; // semicircle, left to right, opening up
+
+  function polar(cx, cy, r, angle) { return [cx + r * Math.cos(angle), cy - r * Math.sin(angle)]; }
+  function arcPath(a0, a1, r) {
+    const [x0, y0] = polar(CX, CY, r, a0), [x1, y1] = polar(CX, CY, r, a1);
+    const large = Math.abs(a1 - a0) > Math.PI ? 1 : 0;
+    return `M${x0},${y0} A${r},${r} 0 ${large} 1 ${x1},${y1}`;
+  }
+
+  // Background track (3 color zones: low/mid/high)
+  [
+    { from: Math.PI, to: Math.PI * 0.64, color: theme.low },
+    { from: Math.PI * 0.64, to: Math.PI * 0.36, color: theme.mid },
+    { from: Math.PI * 0.36, to: 0, color: theme.high },
+  ].forEach((seg) => {
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', arcPath(seg.from, seg.to, R));
+    p.setAttribute('stroke', seg.color); p.setAttribute('stroke-width', 46);
+    p.setAttribute('fill', 'none'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('opacity', '0.85');
+    svg.appendChild(p);
+  });
+
+  // Needle
+  const needle = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  needle.setAttribute('x1', CX); needle.setAttribute('y1', CY);
+  needle.setAttribute('stroke', theme.text); needle.setAttribute('stroke-width', 10);
+  needle.setAttribute('stroke-linecap', 'round');
+  svg.appendChild(needle);
+  const hub = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  hub.setAttribute('cx', CX); hub.setAttribute('cy', CY); hub.setAttribute('r', 20);
+  hub.setAttribute('fill', theme.text);
+  svg.appendChild(hub);
+
+  function setNeedle(frac) {
+    const angle = START + (END - START) * Math.max(0, Math.min(1, frac));
+    const [x, y] = polar(CX, CY, R - 60, angle);
+    needle.setAttribute('x2', x); needle.setAttribute('y2', y);
+  }
+  setNeedle(0);
+
+  const bigNum = document.getElementById('bigNum');
+  const subtextEl = document.getElementById('subtext');
+
+  function easeOutCubic(p) { return 1 - Math.pow(1 - p, 3); }
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  // ── Trigger engine (same pattern as the math templates) ─────────────
+  const commands = Array.isArray(DATA.commands) ? DATA.commands.slice() : [];
+  const wordCounts = {}; const firedAt = {}; const firedFlag = new Set();
+  let lastWordStart = null;
+  let sweep = null; // { from, to, start, dur, subtext }
+
+  function normWord(w) { return String(w||'').toLowerCase().replace(/[^a-z0-9]/g,''); }
+  function triggerReady(cmd, t) {
+    const trg = cmd.trigger || {};
+    if (trg.wordText !== undefined) {
+      const want = normWord(trg.wordText); const occ = trg.occurrence || 1;
+      return wordCounts[want] === occ && cmd._wordArmed;
+    }
+    if (trg.atSeconds !== undefined) return t >= trg.atSeconds;
+    if (trg.afterId !== undefined) {
+      const base = firedAt[trg.afterId];
+      return base !== undefined && t >= base + (trg.offset || 0);
+    }
+    return false;
+  }
+  function fire(cmd, t, tag) {
+    const key = cmd.id + '::' + commands.indexOf(cmd);
+    if (firedFlag.has(key)) return;
+    firedFlag.add(key); firedAt[cmd.id] = t;
+    if (tag === 'fallback') console.log('[ThreatMeter] fallback-fired:', cmd.id, 'at t=' + t.toFixed(2));
+    if (cmd.type === 'sweep') {
+      const currentFrac = sweep ? sweep.toFrac : 0;
+      sweep = { fromFrac: currentFrac, toFrac: clamp01((cmd.value||0)/MAX), start: t, dur: cmd.duration || 1.1,
+        value: cmd.value, subtext: cmd.subtext || '' };
+      bigNum.style.transition = 'none';
+      subtextEl.textContent = sweep.subtext;
+    }
+  }
+
+  function updateSweep(t) {
+    if (!sweep) return;
+    const p = clamp01((t - sweep.start) / sweep.dur);
+    const e = easeOutCubic(p);
+    const frac = sweep.fromFrac + (sweep.toFrac - sweep.fromFrac) * e;
+    setNeedle(frac);
+    bigNum.textContent = (sweep.value * e + (1-e)*0).toFixed(1).replace(/\.0$/,'') ;
+    if (p > 0) { bigNum.style.opacity = String(Math.min(1, p*2)); bigNum.style.transform = `scale(${0.5+0.5*Math.min(1,p*2)})`; }
+    if (p > 0.3) subtextEl.style.opacity = String(clamp01((p-0.3)/0.4));
+  }
+
+  window.addEventListener('apexframe', (e) => {
+    const { t, wordData } = e.detail;
+    if (wordData && wordData.start !== lastWordStart) {
+      lastWordStart = wordData.start;
+      const norm = normWord(wordData.word);
+      wordCounts[norm] = (wordCounts[norm]||0) + 1;
+      commands.forEach((cmd) => { if (cmd.trigger && cmd.trigger.wordText !== undefined) cmd._wordArmed = true; });
+    }
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (firedFlag.has(key)) return;
+      if (triggerReady(cmd, t)) fire(cmd, t);
+    });
+    updateSweep(t);
+  });
+
+  window.addEventListener('apexframe', (e) => {
+    const { t } = e.detail;
+    const sceneDur = (window.__APEX_AUDIO__ && window.__APEX_AUDIO__.duration) || null;
+    if (sceneDur === null || t < sceneDur - 0.15) return;
+    commands.forEach((cmd) => {
+      const key = cmd.id + '::' + commands.indexOf(cmd);
+      if (!firedFlag.has(key)) fire(cmd, t, 'fallback');
+    });
+  });
+
+  document.getElementById('ready-flag').setAttribute('data-ready', '1');
+  document.body.setAttribute('data-ready', '1');
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; width: 1080px; height: 1920px; overflow: hidden; }
+  canvas { position: absolute; top: 0; left: 0; width: 1080px; height: 1920px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+canvas.width  = 1080;
+canvas.height = 1920;
+const W = 1080, H = 1920;
+const start = performance.now();
+
+// ── Dollar sign particles ──────────────────────────────────────────────────
+const SYMBOLS = ['$', '$', '$', '€', '£', '%', '$'];
+const COLORS  = [
+  'rgba(0,255,120,',    // bright green
+  'rgba(0,200,80,',     // mid green
+  'rgba(232,200,74,',   // gold
+  'rgba(0,255,120,',
+  'rgba(255,255,255,',  // white occasional
+];
+
+class MoneyParticle {
+  constructor(atTop) {
+    this.reset(atTop);
+  }
+  reset(atTop) {
+    this.x      = Math.random() * W;
+    this.y      = atTop ? -60 : Math.random() * H;
+    this.vy     = 1.2 + Math.random() * 2.8;
+    this.vx     = (Math.random() - 0.5) * 0.6;
+    this.size   = 18 + Math.random() * 36;
+    this.alpha  = 0.06 + Math.random() * 0.18;
+    this.symbol = SYMBOLS[Math.floor(Math.random() * SYMBOLS.length)];
+    this.color  = COLORS[Math.floor(Math.random() * COLORS.length)];
+    this.rot    = (Math.random() - 0.5) * 0.4;
+    this.rotV   = (Math.random() - 0.5) * 0.015;
+    this.blur   = Math.random() > 0.7;
+  }
+  update() {
+    this.y   += this.vy;
+    this.x   += this.vx;
+    this.rot += this.rotV;
+    if (this.y > H + 60) this.reset(true);
+    if (this.x < -60)  this.x = W + 60;
+    if (this.x > W+60) this.x = -60;
+  }
+  draw(ctx) {
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.rot);
+    ctx.font = `bold ${this.size}px Arial`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (this.blur) {
+      ctx.shadowColor = this.color + '0.8)';
+      ctx.shadowBlur  = 12;
+    }
+    ctx.fillStyle = this.color + this.alpha + ')';
+    ctx.fillText(this.symbol, 0, 0);
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+}
+
+// ── Grid lines (wealth chart feel) ────────────────────────────────────────
+function drawGrid(t) {
+  ctx.strokeStyle = 'rgba(0,255,120,0.03)';
+  ctx.lineWidth   = 1;
+  const gap = 90;
+  for (let x = 0; x < W; x += gap) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y < H; y += gap) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+}
+
+// ── Rising chart line ──────────────────────────────────────────────────────
+const CHART_PTS = [];
+function buildChart() {
+  let y = H * 0.72;
+  for (let x = 0; x <= W; x += 38) {
+    y += (Math.random() - 0.42) * 40;
+    y  = Math.max(H * 0.45, Math.min(H * 0.82, y));
+    CHART_PTS.push({ x, y });
+  }
+}
+buildChart();
+
+function drawChart(t) {
+  const progress = Math.min(1, t / 6);
+  const visible  = Math.floor(progress * CHART_PTS.length);
+  if (visible < 2) return;
+
+  const pts = CHART_PTS.slice(0, visible);
+
+  // Gradient fill under chart
+  const grad = ctx.createLinearGradient(0, H * 0.4, 0, H * 0.85);
+  grad.addColorStop(0, 'rgba(0,255,120,0.08)');
+  grad.addColorStop(1, 'rgba(0,255,120,0.00)');
+
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, H);
+  for (const p of pts) ctx.lineTo(p.x, p.y);
+  ctx.lineTo(pts[pts.length-1].x, H);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Chart line
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) {
+    const cp  = { x: (pts[i-1].x + pts[i].x) / 2, y: (pts[i-1].y + pts[i].y) / 2 };
+    ctx.quadraticCurveTo(pts[i-1].x, pts[i-1].y, cp.x, cp.y);
+  }
+  ctx.strokeStyle = 'rgba(0,255,120,0.28)';
+  ctx.lineWidth   = 3;
+  ctx.stroke();
+
+  // Glowing dot at tip
+  const tip = pts[pts.length - 1];
+  const glow = ctx.createRadialGradient(tip.x, tip.y, 0, tip.x, tip.y, 22);
+  glow.addColorStop(0, 'rgba(0,255,120,0.6)');
+  glow.addColorStop(1, 'transparent');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(tip.x, tip.y, 22, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#00ff88';
+  ctx.beginPath(); ctx.arc(tip.x, tip.y, 5, 0, Math.PI*2); ctx.fill();
+}
+
+// ── Particles ──────────────────────────────────────────────────────────────
+const particles = Array.from({ length: 90 }, () => new MoneyParticle(false));
+
+let lastT = performance.now();
+function loop() {
+  const now = performance.now();
+  const t   = (now - start) / 1000;
+  ctx.clearRect(0, 0, W, H);
+
+  // Background
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#010a04');
+  bg.addColorStop(0.5, '#000802');
+  bg.addColorStop(1, '#000000');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  drawGrid(t);
+  drawChart(t);
+
+  for (const p of particles) { p.update(); p.draw(ctx); }
+
+  // Centre radial glow — money energy source
+  const cg = ctx.createRadialGradient(W/2, H*0.5, 0, W/2, H*0.5, W*0.7);
+  cg.addColorStop(0, 'rgba(0,255,100,0.04)');
+  cg.addColorStop(1, 'transparent');
+  ctx.fillStyle = cg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Vignette
+  const vig = ctx.createRadialGradient(W/2, H/2, H*0.28, W/2, H/2, H*0.82);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.88)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

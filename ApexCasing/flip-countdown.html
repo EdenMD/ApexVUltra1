@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/flip-countdown.html — airport-departure-board style flip
+  reveal: each character gets its own mechanical split-flap card that
+  flips from blank to its final value, staggered left to right. Driven
+  entirely by window.__APEX_DATA__.
+
+  BLIND SPOT THIS COVERS: the engine's native `countdown`/`number-roll`
+  layers animate digits by sliding/rolling vertically (an odometer-style
+  effect) — a real mechanical flip (a hinged card rotating 180° about a
+  horizontal axis, the way an actual split-flap display works) needs a
+  genuine 3D transform with perspective and two distinct card halves
+  animating independently. That's native CSS 3D transform territory
+  (`transform-style: preserve-3d`, `perspective`, `rotateX`) — reproducing
+  the same visual on a 2D canvas would mean hand-drawing and skewing two
+  quad shapes per frame to fake the foreshortening.
+
+  Expected shape:
+    window.__APEX_DATA__ = {
+      value: '250,000+',     // any string — digits, commas, +, letters all supported
+      label: 'DEATHS PER YEAR',
+      accent: '#ff2b2b',      // optional, defaults below
+    }
+
+  This is an ApexCasing file — see documentations/ApexCasing.md. Reusable
+  across any config needing a dramatic single-number/string reveal; only
+  `data` changes. Tag `src` with `?tag=` if reused with different data at
+  the same duration/fps.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    html, body { margin: 0; padding: 0; width: 1080px; height: 1920px; background: #060608; overflow: hidden; }
+    .stage {
+        position: relative; width: 100%; height: 100%;
+        font-family: 'Arial', sans-serif;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+
+    .row { display: flex; gap: 14px; perspective: 1200px; }
+
+    .card {
+        position: relative; width: 110px; height: 160px;
+        border-radius: 12px; background: #16161c;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.5), inset 0 0 0 1px rgba(255,255,255,0.06);
+    }
+    .card.symbol { width: 60px; background: transparent; box-shadow: none; }
+    .card.symbol .face { color: rgba(255,255,255,0.5); font-size: 90px; }
+
+    .face {
+        position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        font-size: 96px; font-weight: 900; color: #fff; font-family: 'Courier New', monospace;
+        backface-visibility: hidden;
+    }
+    /* Center hinge line, like a real split-flap card */
+    .card::after {
+        content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 2px;
+        background: rgba(0,0,0,0.45); transform: translateY(-1px); z-index: 3;
+    }
+
+    .top    { top: 0; overflow: hidden; }
+    .top .face-inner { top: 0; }
+    .bottom { top: 0; }
+
+    .flap-top {
+        position: absolute; inset: 0; overflow: hidden; border-radius: 12px 12px 0 0;
+        transform-origin: bottom center; background: #1c1c24;
+    }
+    .flap-bottom {
+        position: absolute; inset: 0; overflow: hidden; border-radius: 0 0 12px 12px;
+        transform-origin: top center; background: #101014;
+    }
+    .flap-top .face    { top: 0; height: 200%; }
+    .flap-bottom .face { top: -100%; height: 200%; }
+
+    .card .flap-top    { animation: flipTop 0.5s ease-in forwards; }
+    .card .flap-bottom { animation: flipBottom 0.5s ease-out 0.5s forwards; }
+
+    @keyframes flipTop    { to { transform: rotateX(-90deg); } }
+    @keyframes flipBottom { from { transform: rotateX(90deg); } to { transform: rotateX(0deg); } }
+
+    .label {
+        margin-top: 56px; font-size: 40px; font-weight: 800; letter-spacing: 6px;
+        color: rgba(255,255,255,0.6); text-align: center;
+        opacity: 0; animation: labelIn 0.6s ease forwards;
+    }
+
+    @keyframes labelIn { to { opacity: 1; } }
+</style>
+</head>
+<body>
+    <div class="stage">
+        <div class="row" id="row"></div>
+        <div class="label" id="label"></div>
+    </div>
+
+    <script>
+        const data = window.__APEX_DATA__ || { value: '404', label: 'PREVIEW', accent: '#ff2b2b' };
+        const accent = data.accent || '#ff2b2b';
+
+        const rowEl = document.getElementById('row');
+        const chars = String(data.value ?? '').split('');
+        const STAGGER_MS = 120, START_MS = 200;
+
+        chars.forEach((ch, i) => {
+            const isDigit = /[0-9]/.test(ch);
+            const card = document.createElement('div');
+            card.className = 'card' + (isDigit ? '' : ' symbol');
+            card.style.animationDelay = (START_MS + i * STAGGER_MS) + 'ms';
+
+            if (!isDigit) {
+                const face = document.createElement('div');
+                face.className = 'face';
+                face.textContent = ch;
+                face.style.color = accent;
+                face.style.opacity = '0';
+                face.style.animation = `labelIn 0.3s ease ${START_MS + i * STAGGER_MS}ms forwards`;
+                card.appendChild(face);
+            } else {
+                const delay = START_MS + i * STAGGER_MS;
+
+                const flapTop = document.createElement('div');
+                flapTop.className = 'flap-top';
+                flapTop.style.animationDelay = delay + 'ms';
+                const faceTop = document.createElement('div');
+                faceTop.className = 'face';
+                faceTop.style.color = accent;
+                faceTop.textContent = ch;
+                flapTop.appendChild(faceTop);
+
+                const flapBottom = document.createElement('div');
+                flapBottom.className = 'flap-bottom';
+                flapBottom.style.animationDelay = delay + 'ms';
+                const faceBottom = document.createElement('div');
+                faceBottom.className = 'face';
+                faceBottom.style.color = accent;
+                faceBottom.textContent = ch;
+                flapBottom.appendChild(faceBottom);
+
+                card.appendChild(flapTop);
+                card.appendChild(flapBottom);
+            }
+
+            rowEl.appendChild(card);
+        });
+
+        const labelEl = document.getElementById('label');
+        labelEl.textContent = data.label || '';
+        labelEl.style.animationDelay = (START_MS + chars.length * STAGGER_MS + 200) + 'ms';
+
+        // Ready as soon as the DOM is fully built (all flip cards + their
+        // CSS animations are defined) — NOT after waiting for the flip to
+        // finish. data-ready gates `waitFor`, which gates when frame
+        // capture STARTS; the recording is what needs to see the flip
+        // animation play out over `duration`, so capture has to begin
+        // before/at the animation's start, not after it. Waiting for
+        // completion here would mean frame 0 already shows the final
+        // settled state — the exact "ready fired but recorded nothing
+        // useful" mistake documented in DataInjection.md's critical-fix
+        // section, just inverted (there it was firing before data existed;
+        // here it would be firing after the interesting motion already
+        // happened).
+        document.body.setAttribute('data-ready', '1');
+    </script>
+</body>
+</html>

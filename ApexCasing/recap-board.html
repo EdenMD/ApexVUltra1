@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<!--
+  ApexCasing/recap-board.html — animated ranked recap list, driven entirely
+  by window.__APEX_DATA__. First used by
+  config.viral-top5-deadliest-weapons.js's final scene.
+
+  This is an ApexCasing file — see documentations/ApexCasing.md for the
+  full convention. Short version: any .html file under ApexCasing/ that
+  reads window.__APEX_DATA__ instead of hardcoding its content is generic
+  by design and reusable across scenes/configs — pass different `data`,
+  get a different render, same template. See that doc before reusing this
+  file with a second data payload — there's a caching gotcha (cache key
+  doesn't include `layer.data`) with a one-line fix (a `?tag=` on `src`).
+
+  Previously the only ways a config could get data INTO a recorded page
+  were __APEX_AUDIO__ (fixed shape, audio-timing only) or URL query params
+  (string-only, awkward for structured data). Now any config can pass
+  `layer.data: { anything }` and it shows up here as window.__APEX_DATA__
+  before recording starts.
+
+  Expected shape:
+    window.__APEX_DATA__ = {
+      title: 'RECAP',
+      items: [
+        { rank: 5, name: 'Landmines',        stat: 'still killing decades later' },
+        { rank: 4, name: 'Chemical Weapons',  stat: 'WWI, ~90,000+ deaths' },
+        ...
+        { rank: 1, name: 'The AK-47',         stat: 'the twist ending' },
+      ]
+    }
+
+  Rows fade/slide in top-to-bottom with a stagger, driven by CSS animation-
+  delay computed from array index — no dependency on __APEX_AUDIO__ at all,
+  since a recap board is meant to read as "all 5, together" rather than be
+  word-synced to a specific narration line. (Nothing stops a future template
+  from combining both __APEX_DATA__ and __APEX_AUDIO__ in the same page —
+  they're independent, additive injections.)
+
+  1080×1920, recorded 1:1 against the canvas — same "zero fit/crop math"
+  approach used throughout this engine's html-record layers.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    html, body { margin: 0; padding: 0; width: 1080px; height: 1920px; background: #060608; overflow: hidden; }
+    .stage { position: relative; width: 100%; height: 100%; font-family: Arial, sans-serif; }
+
+    .title {
+        position: absolute; top: 140px; left: 0; right: 0;
+        text-align: center;
+        color: #fff;
+        font-size: 56px;
+        font-weight: 900;
+        letter-spacing: 4px;
+        opacity: 0;
+        animation: fadeIn 0.6s ease forwards;
+    }
+
+    .list { position: absolute; top: 320px; left: 80px; right: 80px; }
+
+    .row {
+        display: flex;
+        align-items: center;
+        gap: 28px;
+        height: 190px;
+        border-bottom: 1px solid rgba(255,255,255,0.08);
+        opacity: 0;
+        transform: translateX(-40px);
+        animation: slideIn 0.55s ease forwards;
+    }
+
+    .rank {
+        font-size: 74px;
+        font-weight: 900;
+        color: #ff2b2b;
+        width: 110px;
+        text-align: center;
+        flex-shrink: 0;
+    }
+    .row[data-rank="1"] .rank { color: #ffd23c; } /* gold accent on the #1 twist reveal */
+
+    .info { flex: 1; }
+    .name { font-size: 44px; font-weight: 700; color: #fff; }
+    .stat { font-size: 26px; color: rgba(255,255,255,0.55); margin-top: 6px; }
+
+    @keyframes fadeIn  { to { opacity: 1; } }
+    @keyframes slideIn { to { opacity: 1; transform: translateX(0); } }
+</style>
+</head>
+<body>
+    <div class="stage">
+        <div class="title" id="title">RECAP</div>
+        <div class="list" id="list"></div>
+    </div>
+
+    <script>
+        const data = window.__APEX_DATA__ || { title: 'RECAP', items: [] };
+
+        document.getElementById('title').textContent = data.title || 'RECAP';
+
+        const listEl = document.getElementById('list');
+        const STAGGER_MS = 350;   // gap between each row's reveal
+        const START_MS   = 500;   // delay before the first row starts, after title fades in
+
+        (data.items || []).forEach((item, i) => {
+            const row = document.createElement('div');
+            row.className = 'row';
+            row.dataset.rank = item.rank;
+            row.style.animationDelay = (START_MS + i * STAGGER_MS) + 'ms';
+            row.innerHTML = `
+                <div class="rank">#${item.rank}</div>
+                <div class="info">
+                    <div class="name">${item.name}</div>
+                    <div class="stat">${item.stat || ''}</div>
+                </div>
+            `;
+            listEl.appendChild(row);
+        });
+
+        // Signals "fully populated" for waitFor, distinct from "page loaded"
+        // (this page loads instantly regardless — data population is what
+        // actually matters here).
+        document.body.setAttribute('data-ready', '1');
+    </script>
+</body>
+</html>

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<!--
+  phone-frame.html — real HTML/CSS device mockup with a live site inside it.
+
+  WHY THIS EXISTS: the canvas-based deviceFrame compositing path (recording
+  the raw site, then drawing a bezel around a screenshot in canvas) turned
+  out to be fragile — every fix uncovered another aspect-ratio edge case one
+  layer deeper (outer box, then inner bezel cutout, ...). This wrapper sidesteps
+  the whole class of bug: the browser lays out a REAL bezel and a REAL iframe
+  itself, so there's no crop math to get wrong. It replaces `device` +
+  `deviceFrame` entirely for external-site recordings — just point a normal
+  html-record layer at THIS file with the target site as a query param.
+
+  REQUIRES the target site to allow being framed (no restrictive
+  X-Frame-Options / CSP frame-ancestors). Fine for commercial recordings
+  where the client controls the site being recorded; NOT guaranteed to work
+  on arbitrary third-party sites you don't control.
+
+  USAGE (from config.js):
+    {
+      type:           'html-record',
+      src:            './animations/phone-frame.html?url=' + encodeURIComponent('https://example.com/login'),
+      iframeSelector: '#site-frame',   // tells the engine to run interactions
+                                        // INSIDE this iframe, not the wrapper
+      waitFor:        '[data-ready="1"]',
+      cursor:         false,           // wrapper draws its own cursor — see below
+      duration: 7.0, fps: 24,
+      x: 140, y: 200, width: 800, height: 1500,
+      interactions: [
+        // selectors below target the SITE's DOM (inside the iframe),
+        // exactly like a normal recording — the engine resolves them into
+        // the iframe automatically because of iframeSelector above.
+        { at: 0.6, action: 'type', selector: '#username', text: 'practice', speed: 65 },
+        ...
+      ],
+    }
+
+  Query params:
+    ?url=<encoded URL>   required — the site to load inside the frame
+    ?w=<px>               optional — phone width in CSS px (default 390)
+    ?h=<px>               optional — phone height in CSS px (default 844)
+    ?radius=<px>          optional — outer corner radius (default 54)
+
+  Exposes window.__apexSetCursor(x, y) so the engine can move the drawn
+  cursor to the exact page-absolute coordinate of whatever element an
+  interaction just touched. This is deliberate, not decorative: a real
+  browser mousemove listener on the WRAPPER document would never fire while
+  the pointer is over the IFRAME's content (iframe events don't bubble
+  across the frame boundary), so passive cursor tracking silently breaks
+  the moment the pointer enters the site. Explicit positioning driven by
+  the engine after each interaction sidesteps that entirely.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    html, body {
+        margin: 0; padding: 0;
+        width: 100%; height: 100%;
+        background: transparent;
+        overflow: hidden;
+    }
+    .stage {
+        position: relative;
+        width: 100vw; height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+    .phone {
+        position: relative;
+        width: 390px;
+        height: 844px;
+        background: #111114;
+        border-radius: 54px;
+        box-shadow:
+            0 30px 80px rgba(0, 0, 0, 0.55),
+            0 0 0 2px rgba(255, 255, 255, 0.08) inset;
+        padding: 14px;
+        box-sizing: border-box;
+    }
+    .screen {
+        position: relative;
+        width: 100%; height: 100%;
+        border-radius: 40px;
+        overflow: hidden;
+        background: #000;
+    }
+    .screen iframe {
+        width: 100%; height: 100%;
+        border: 0;
+        display: block;
+    }
+    .notch {
+        position: absolute;
+        top: 14px; left: 50%;
+        transform: translateX(-50%);
+        width: 126px; height: 26px;
+        background: #111114;
+        border-radius: 14px;
+        z-index: 5;
+    }
+    #__apex_cursor__ {
+        position: fixed;
+        width: 26px; height: 26px;
+        border-radius: 50%;
+        border: 2px solid #00e5ff;
+        box-shadow: 0 0 8px #00e5ff, inset 0 0 8px #00e5ff44;
+        pointer-events: none;
+        z-index: 999999;
+        transform: translate(-50%, -50%);
+        transition: left 0.12s ease, top 0.12s ease;
+        left: -100px; top: -100px;
+    }
+</style>
+</head>
+<body>
+    <div class="stage">
+        <div class="phone" id="phone">
+            <div class="notch"></div>
+            <div class="screen">
+                <iframe id="site-frame" src="about:blank"></iframe>
+            </div>
+        </div>
+    </div>
+    <div id="__apex_cursor__"></div>
+
+    <script>
+        const params = new URLSearchParams(location.search);
+        const targetUrl = params.get('url');
+        const w      = params.get('w');
+        const h      = params.get('h');
+        const radius = params.get('radius');
+
+        const phoneEl = document.getElementById('phone');
+        if (w) phoneEl.style.width  = w + 'px';
+        if (h) phoneEl.style.height = h + 'px';
+        if (radius) phoneEl.style.borderRadius = radius + 'px';
+
+        const frameEl = document.getElementById('site-frame');
+        frameEl.addEventListener('load', () => {
+            // html-record.js can `waitFor: '[data-ready="1"]'` on this —
+            // fires once the FRAMED SITE has actually loaded, not just this
+            // wrapper shell (which loads instantly regardless).
+            document.body.setAttribute('data-ready', '1');
+        });
+
+        if (targetUrl) {
+            frameEl.src = targetUrl;
+        } else {
+            document.body.setAttribute('data-ready', '1'); // no target — don't hang waitFor forever
+            console.error('[phone-frame] No ?url= param provided — nothing to load.');
+        }
+
+        // Explicit cursor positioning — see the file header comment for why
+        // this can't just be a passive mousemove listener.
+        window.__apexSetCursor = function (x, y) {
+            const el = document.getElementById('__apex_cursor__');
+            if (el) { el.style.left = x + 'px'; el.style.top = y + 'px'; }
+        };
+    </script>
+</body>
+</html>
