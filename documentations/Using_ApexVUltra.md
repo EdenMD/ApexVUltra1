@@ -31,6 +31,7 @@ A practical guide to making videos. Copy a recipe, change the words, run it.
 | Your own recording as narration | Recipe E |
 | Data video (counters, charts) | Recipe F |
 | Animated web page / HTML scenes | Recipe G |
+| 3D scenes (CPU only, no GPU needed) | [APEX_3D_Cookbook.md](APEX_3D_Cookbook.md) |
 
 Output: a finished MP4 (portrait 1080×1920 by default) built by GitHub Actions
 and uploaded automatically.
@@ -222,6 +223,13 @@ the words in time.
 Add `audioSync: true` to make the page react to beats, words and loudness
 (see `animations/audiosync_orb.html` and `documentations/AUDIOSYNC.md`).
 More ready pages are in `ApexCasing/` and `animations/`.
+
+### H. 3D scenes
+Blueprint-comic and cinematic 3D scenes are built as `html-record` layers — see
+[APEX_3D_Cookbook.md](APEX_3D_Cookbook.md). If an HTML animation plays too fast or
+at an uneven speed, read [html-record-timing.md](html-record-timing.md) and
+[brain-clash-animation-speed-fix.md](brain-clash-animation-speed-fix.md)
+(includes `apply-seek-patch.js` to fix existing configs).
 
 ### More ideas
 Chat bubbles (`fake-chat`), notification cards (`notification-card`), quote cards
