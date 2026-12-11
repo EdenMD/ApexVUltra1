@@ -125,6 +125,7 @@ async function main() {
                 voice:   s.tts.voice   || config.defaults?.voice   || 'af_heart',
                 emotion: s.tts.emotion || 'neutral',
                 speed:   s.tts.speed   || config.defaults?.speed,
+                ...chatterboxOpts(s.tts),
             },
         })));
     }
@@ -653,6 +654,22 @@ async function main() {
 }
 
 // ── TTS ───────────────────────────────────────────────────────────────────────
+// Chatterbox options: per-scene tts.* wins, else config.defaults.chatterbox.*
+//   tts: { engine: 'chatterbox', voiceSample: './voices/me.wav', exaggeration: 0.6, cfgWeight: 0.4 }
+// config.defaults.ttsEngine: 'chatterbox' makes it the default for every scene.
+function chatterboxOpts(tts = {}) {
+    const d = config.defaults?.chatterbox || {};
+    const engine = tts.engine || config.defaults?.ttsEngine;
+    if (engine !== 'chatterbox') return {};
+    return {
+        engine,
+        voiceSample:  tts.voiceSample  ?? d.voiceSample,
+        exaggeration: tts.exaggeration ?? d.exaggeration,
+        cfgWeight:    tts.cfgWeight    ?? d.cfgWeight,
+        temperature:  tts.temperature  ?? d.temperature,
+    };
+}
+
 async function generateAllTTS(scenes) {
     const results = [];
     // Remote GPU: kick off every scene's TTS in parallel up front (no-op
@@ -663,6 +680,7 @@ async function generateAllTTS(scenes) {
             voice:   s.tts.voice   || config.defaults?.voice   || 'af_heart',
             emotion: s.tts.emotion || 'neutral',
             speed:   s.tts.speed   || config.defaults?.speed,
+            ...chatterboxOpts(s.tts),
         },
     })));
     for (let i = 0; i < scenes.length; i++) {
@@ -678,6 +696,7 @@ async function generateAllTTS(scenes) {
             // custom { pitch, tempo, robot, echo } object.
             voiceFX: scene.tts.voiceFX || config.defaults?.voiceFX,
             effectStrength: scene.tts.effectStrength ?? config.defaults?.effectStrength,
+            ...chatterboxOpts(scene.tts),
         };
         try {
             await generateTTS(scene.tts.text, wavPath, opts);

@@ -1,38 +1,93 @@
 # ═══════════════════════════════════════════════════════════════════════════
 #  APEX GPU SERVER — Kaggle single cell
-#  Kokoro TTS + SDXL (Juggernaut XL + Lightning 8-step) + faster-whisper
-#  Exposed through a Cloudflare quick tunnel so GitHub Actions can call it.
+#  SDXL (Juggernaut XL + Lightning) · Kokoro TTS · Chatterbox (voice cloning)
+#  · faster-whisper word timing — exposed via a Cloudflare quick tunnel.
 #
-#  Kaggle settings: Accelerator = GPU T4 x2, Internet = ON.
+#  Kaggle: Accelerator = GPU T4 x2, Internet = ON.
 #  Manual mode: paste this whole file into ONE cell and run it.
-#  Auto mode:   the GitHub workflow pushes this file as a kernel and fills
-#               in the two placeholders below.
+#  Auto mode:   GitHub pushes this file as a kernel and fills the placeholders.
+#
+#  Startup is FAST + PROGRESSIVE: the API + tunnel come up first (~1 min),
+#  then every model loads in parallel in the background. /health lists
+#  what is ready ("features") and what is still loading ("loading"), and
+#  GitHub waits per feature only when it actually needs it.
 # ═══════════════════════════════════════════════════════════════════════════
 
 # ── Settings ────────────────────────────────────────────────────────────────
-API_KEY      = "__APEX_GPU_KEY__"     # must equal GitHub secret APEX_GPU_KEY
-NTFY_TOPIC   = "__APEX_NTFY_TOPIC__"  # must equal GitHub secret APEX_NTFY_TOPIC ("" = just print the URL)
-IMAGE_MODEL  = "RunDiffusion/Juggernaut-XL-v9"     # any SDXL model in diffusers format
+API_KEY        = "__APEX_GPU_KEY__"      # = GitHub secret APEX_GPU_KEY (manual mode)
+NTFY_TOPIC     = "__APEX_NTFY_TOPIC__"   # = GitHub secret APEX_NTFY_TOPIC ("" = just print URL)
+NEED           = "__APEX_NEED__"         # auto mode: which models the config uses
+IMAGE_MODEL    = "RunDiffusion/Juggernaut-XL-v9"
 FALLBACK_MODEL = "stabilityai/stable-diffusion-xl-base-1.0"
 LIGHTNING_LORA = ("ByteDance/SDXL-Lightning", "sdxl_lightning_8step_lora.safetensors")
-DEFAULT_STEPS = 8                    # matches the 8-step Lightning LoRA
-WHISPER_MODEL = "small"              # tiny | base | small | medium
-IDLE_MINUTES  = 30                   # auto-stop after this long with no requests
-PORT          = 8000
+DEFAULT_STEPS  = 8
+WHISPER_MODEL  = "small"
+IDLE_MINUTES   = 30
+PORT           = 8000
 
-# ── Install ─────────────────────────────────────────────────────────────────
-import subprocess, sys, os
-def sh(cmd): subprocess.run(cmd, shell=True, check=False)
-sh("apt-get -qq update && apt-get -qq install -y espeak-ng > /dev/null")
-sh(f"{sys.executable} -m pip install -q 'kokoro>=0.9.4' 'misaki[en]' soundfile "
-   "diffusers transformers accelerate peft safetensors fastapi uvicorn faster-whisper")
-if not os.path.exists("/kaggle/working/cloudflared"):
-    sh("wget -q -O /kaggle/working/cloudflared "
-       "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 "
-       "&& chmod +x /kaggle/working/cloudflared")
+# Manual mode loads everything; auto mode loads only what the config needs.
+if NEED.startswith("__"):
+    NEED = "image,tts,align,chatterbox"
+NEED = set(x.strip() for x in NEED.split(",") if x.strip())
 
-import io, re, time, json, base64, queue, threading, secrets, tempfile, urllib.request
+import subprocess, sys, os, threading, time
+T0 = time.time()
+def log(msg): print(f"[{time.time() - T0:6.1f}s] {msg}", flush=True)
+def sh(cmd):  return subprocess.run(cmd, shell=True, check=False).returncode
+
+# ── Install (uv is ~10x faster than pip) ────────────────────────────────────
+os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"      # multi-connection model downloads
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+def _cloudflared():
+    if not os.path.exists("/kaggle/working/cloudflared"):
+        sh("wget -q -O /kaggle/working/cloudflared "
+           "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 "
+           "&& chmod +x /kaggle/working/cloudflared")
+_cf = threading.Thread(target=_cloudflared); _cf.start()
+_apt = threading.Thread(target=lambda: sh("apt-get -qq update >/dev/null 2>&1; apt-get -qq install -y espeak-ng >/dev/null 2>&1"))
+if NEED & {"tts"}: _apt.start()
+
+sh(f"{sys.executable} -m pip install -q uv")
+UV = f"{sys.executable} -m uv pip install --system -q"
+# Kaggle ships torchao 0.10, which new peft rejects when loading LoRAs. Not needed here.
+sh(f"{sys.executable} -m pip uninstall -y -q torchao")
+pkgs = "fastapi uvicorn soundfile hf_transfer"
+if NEED & {"image"}:     pkgs += " diffusers transformers accelerate peft safetensors"
+if NEED & {"align"}:     pkgs += " faster-whisper"
+if NEED & {"tts"}:       pkgs += " loguru addict regex num2words spacy phonemizer-fork espeakng-loader"
+if NEED & {"chatterbox"}: pkgs += " librosa s3tokenizer resemble-perth conformer omegaconf pykakasi"
+if sh(f"{UV} {pkgs}") != 0:                       # uv unavailable → plain pip
+    UV = f"{sys.executable} -m pip install -q"
+    sh(f"{UV} {pkgs}")
+# kokoro/misaki/chatterbox declare Python <3.13 and pin old torch — they run
+# fine on Kaggle's 3.13 stack, so install without deps / version checks.
+nodeps = []
+if NEED & {"tts"}:        nodeps += ["'kokoro>=0.9.4'", "'misaki>=0.9.4'"]
+if NEED & {"chatterbox"}: nodeps += ["chatterbox-tts"]
+if nodeps:
+    sh(f"{sys.executable} -m pip install -q --ignore-requires-python --no-deps {' '.join(nodeps)}")
+log("packages installed")
+
+import io, re, json, base64, queue, secrets, tempfile, urllib.request, traceback, hashlib
 import numpy as np, soundfile as sf, torch
+
+FEATURES, LOADING = [], set()
+
+def announce(msg):
+    if NTFY_TOPIC:
+        try:
+            urllib.request.urlopen(urllib.request.Request(
+                f"https://ntfy.sh/{NTFY_TOPIC}", data=msg.encode(), method="POST"), timeout=15)
+        except Exception as e:
+            log(f"ntfy announce failed: {e}")
+
+_hook = sys.excepthook
+def _crash(t, v, tb):
+    announce(f"ERROR: Kaggle server crashed: {t.__name__}: {str(v)[:200]}")
+    _hook(t, v, tb)
+sys.excepthook = _crash
 
 if API_KEY.startswith("__"):
     API_KEY = secrets.token_urlsafe(24)
@@ -41,90 +96,170 @@ if NTFY_TOPIC.startswith("__"):
     NTFY_TOPIC = ""
 
 N_GPU = torch.cuda.device_count()
-print(f"GPUs: {N_GPU} → {[torch.cuda.get_device_name(i) for i in range(N_GPU)]}")
-assert N_GPU > 0, "No GPU — set Accelerator to GPU T4 x2"
+log(f"GPUs: {N_GPU} → {[torch.cuda.get_device_name(i) for i in range(N_GPU)]}")
+if N_GPU == 0:
+    announce("ERROR: no GPU on Kaggle — set Accelerator to GPU T4 x2")
+    raise SystemExit("No GPU")
 
-# ── Load SDXL: one pipeline per GPU ─────────────────────────────────────────
-from diffusers import StableDiffusionXLPipeline, AutoencoderKL, EulerDiscreteScheduler
-from huggingface_hub import hf_hub_download
+def loader(name):
+    """Run a model loader in the background; add `name` to FEATURES on success."""
+    def deco(fn):
+        def run():
+            LOADING.add(name)
+            try:
+                if fn() is not False:
+                    FEATURES.append(name); log(f"✓ {name} ready")
+            except Exception:
+                log(f"⚠ {name} failed — GitHub will use its local fallback"); traceback.print_exc()
+            finally:
+                LOADING.discard(name)
+        return run
+    return deco
+
+# ── SDXL: one pipeline per GPU, both GPUs load in parallel ─────────────────
+pipes, LIGHTNING, IMG = queue.Queue(), {"on": True}, {"model": IMAGE_MODEL}
 
 def load_sdxl(model_id, device):
+    from diffusers import StableDiffusionXLPipeline, AutoencoderKL, EulerDiscreteScheduler
+    from huggingface_hub import hf_hub_download
     vae = AutoencoderKL.from_pretrained("madebyollin/sdxl-vae-fp16-fix", torch_dtype=torch.float16)
     try:
-        pipe = StableDiffusionXLPipeline.from_pretrained(
-            model_id, vae=vae, torch_dtype=torch.float16, variant="fp16", use_safetensors=True)
+        pipe = StableDiffusionXLPipeline.from_pretrained(model_id, vae=vae, torch_dtype=torch.float16,
+                                                         variant="fp16", use_safetensors=True)
     except Exception:
-        pipe = StableDiffusionXLPipeline.from_pretrained(
-            model_id, vae=vae, torch_dtype=torch.float16, use_safetensors=True)
-    pipe.load_lora_weights(hf_hub_download(*LIGHTNING_LORA))
-    pipe.fuse_lora()
-    pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
+        pipe = StableDiffusionXLPipeline.from_pretrained(model_id, vae=vae, torch_dtype=torch.float16,
+                                                         use_safetensors=True)
+    if LIGHTNING["on"]:
+        try:
+            pipe.load_lora_weights(hf_hub_download(*LIGHTNING_LORA))
+            pipe.fuse_lora()
+            pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
+        except Exception as e:
+            log(f"⚠ Lightning LoRA failed ({e}) — running full-step SDXL")
+            LIGHTNING["on"] = False
+            try: pipe.unload_lora_weights()
+            except Exception: pass
     pipe.set_progress_bar_config(disable=True)
     return pipe.to(device)
 
-active_model = IMAGE_MODEL
-pipes = queue.Queue()
-for i in range(N_GPU):
-    try:
-        p = load_sdxl(active_model, f"cuda:{i}")
-    except Exception as e:
-        print(f"⚠ {active_model} failed ({e}); using {FALLBACK_MODEL}")
-        active_model = FALLBACK_MODEL
-        p = load_sdxl(active_model, f"cuda:{i}")
-    pipes.put((i, p))
-    print(f"✓ SDXL on cuda:{i}")
+@loader("image")
+def _load_images():
+    # Download once on the first GPU, then the second loads from local cache.
+    def one(i):
+        for mid in dict.fromkeys([IMG["model"], FALLBACK_MODEL]):
+            try:
+                pipes.put((i, load_sdxl(mid, f"cuda:{i}"))); IMG["model"] = mid
+                log(f"SDXL {mid} on cuda:{i} (lightning={LIGHTNING['on']})"); return
+            except Exception as e:
+                log(f"⚠ {mid} failed on cuda:{i}: {e}")
+    one(0)
+    if pipes.empty(): return False
+    if N_GPU > 1:
+        threading.Thread(target=one, args=(1,), daemon=True).start()   # 2nd GPU joins when ready
 
-# ── Load Kokoro (cuda:0) ────────────────────────────────────────────────────
-from kokoro import KPipeline
+# ── Kokoro ──────────────────────────────────────────────────────────────────
 _kokoro, _kokoro_lock = {}, threading.Lock()
 def kokoro_for(lang):
+    from kokoro import KPipeline
     with _kokoro_lock:
         if lang not in _kokoro:
             try:    _kokoro[lang] = KPipeline(lang_code=lang, device="cuda:0")
             except TypeError: _kokoro[lang] = KPipeline(lang_code=lang)
         return _kokoro[lang]
-kokoro_for("a")
-print("✓ Kokoro")
 
-# ── Load faster-whisper (GPU, CPU fallback) ─────────────────────────────────
-from faster_whisper import WhisperModel
-try:
-    whisper = WhisperModel(WHISPER_MODEL, device="cuda", device_index=N_GPU - 1, compute_type="float16")
-except Exception as e:
-    print("⚠ whisper GPU failed, using CPU:", e)
-    whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
-whisper_lock = threading.Lock()
-print("✓ Whisper")
+@loader("tts")
+def _load_kokoro():
+    _apt.join() if _apt.is_alive() else None
+    kokoro_for("a")
+
+# ── faster-whisper ──────────────────────────────────────────────────────────
+W = {"model": None}; whisper_lock = threading.Lock()
+@loader("align")
+def _load_whisper():
+    from faster_whisper import WhisperModel
+    try:
+        W["model"] = WhisperModel(WHISPER_MODEL, device="cuda", device_index=N_GPU - 1, compute_type="float16")
+    except Exception as e:
+        log(f"⚠ whisper GPU failed, using CPU: {e}")
+        W["model"] = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+
+# ── Chatterbox ──────────────────────────────────────────────────────────────
+CB = {"model": None, "lock": threading.Lock(), "prompts": {}}
+JOBS = {}
+@loader("chatterbox")
+def _load_chatterbox():
+    from chatterbox.tts import ChatterboxTTS
+    CB["model"] = ChatterboxTTS.from_pretrained(device=f"cuda:{N_GPU - 1}")
+
+def _split_sentences(text, limit=280):
+    parts, cur = [], ""
+    for sent in re.split(r"(?<=[.!?])\s+", text.strip()):
+        if len(cur) + len(sent) + 1 > limit and cur:
+            parts.append(cur); cur = sent
+        else:
+            cur = (cur + " " + sent).strip()
+    if cur: parts.append(cur)
+    return parts or [text]
+
+def _run_chatterbox(job_id, b):
+    try:
+        prompt_path = None
+        if b.get("sample_b64"):
+            raw = base64.b64decode(b["sample_b64"])
+            key = hashlib.sha1(raw).hexdigest()
+            if key not in CB["prompts"]:
+                path = f"/kaggle/working/voice_{key}{b.get('sample_ext') or '.wav'}"
+                open(path, "wb").write(raw); CB["prompts"][key] = path
+            prompt_path = CB["prompts"][key]
+        chunks = []
+        with CB["lock"]:
+            m = CB["model"]
+            for part in _split_sentences(b["text"]):
+                wav = m.generate(part, audio_prompt_path=prompt_path,
+                                 exaggeration=float(b.get("exaggeration", 0.5)),
+                                 cfg_weight=float(b.get("cfgWeight", 0.5)),
+                                 temperature=float(b.get("temperature", 0.8)))
+                chunks.append(wav.detach().cpu().numpy().squeeze().astype(np.float32))
+                chunks.append(np.zeros(int(m.sr * 0.12), np.float32))
+            sr = m.sr
+        buf = io.BytesIO(); sf.write(buf, np.concatenate(chunks), sr, format="WAV")
+        JOBS[job_id] = {"status": "done", "wav": buf.getvalue()}
+    except Exception as e:
+        traceback.print_exc()
+        JOBS[job_id] = {"status": "error", "err": str(e)[:300]}
 
 # ── API ─────────────────────────────────────────────────────────────────────
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 import uvicorn
 
 app = FastAPI()
 state = {"last": time.time(), "stop": False}
 NEG = "lowres, blurry, bad anatomy, deformed, extra fingers, watermark, text, logo, jpeg artifacts"
 
-def check(req: Request):
+def check(req: Request, feature=None):
     state["last"] = time.time()
     if req.headers.get("x-apex-key") != API_KEY:
         raise HTTPException(401, "bad key")
+    if feature and feature not in FEATURES:
+        raise HTTPException(503, f"{feature} not ready")
 
 def sdxl_size(w, h):
     w, h = max(int(w or 1024), 64), max(int(h or 1024), 64)
-    scale = (1024 * 1024 / (w * h)) ** 0.5          # aim for ~1 megapixel
-    w, h = int(w * scale) // 64 * 64, int(h * scale) // 64 * 64
+    s = (1024 * 1024 / (w * h)) ** 0.5
+    w, h = int(w * s) // 64 * 64, int(h * s) // 64 * 64
     return max(512, min(w, 1536)), max(512, min(h, 1536))
 
 @app.get("/health")
 def health(req: Request):
     check(req)
-    return {"ok": True, "gpus": N_GPU, "image_model": active_model,
-            "features": ["tts", "image", "align"]}
+    return {"ok": True, "gpus": N_GPU, "image_model": IMG["model"], "features": FEATURES,
+            "loading": sorted(LOADING), "lightning": LIGHTNING["on"], "uptime": round(time.time() - T0)}
 
 @app.post("/tts")
 async def tts(req: Request):
-    check(req); b = await req.json()
+    check(req, "tts"); b = await req.json()
     text, voice = b["text"], b.get("voice") or "af_heart"
     speed = float(b.get("speed") or 1.0)
     lang = voice[0] if voice[0] in "abjzefhip" else "a"
@@ -138,82 +273,107 @@ async def tts(req: Request):
         buf = io.BytesIO()
         sf.write(buf, np.concatenate(chunks) if chunks else np.zeros(12000, np.float32), 24000, format="WAV")
         return buf.getvalue()
-    from starlette.concurrency import run_in_threadpool
     return Response(await run_in_threadpool(run), media_type="audio/wav")
 
 @app.post("/image")
 async def image(req: Request):
-    check(req); b = await req.json()
+    check(req, "image"); b = await req.json()
     prompt = ", ".join(x.strip(" ,") for x in [b.get("stylePrefix"), b.get("prompt"), b.get("animeStyle")] if x)
     w, h = sdxl_size(b.get("width"), b.get("height"))
-    steps = int(b.get("steps") or DEFAULT_STEPS)
-    steps = min(steps, 12)                          # Lightning LoRA: more steps ≠ better
+    if LIGHTNING["on"]:
+        steps, cfg = min(int(b.get("steps") or DEFAULT_STEPS), 12), 0.0
+    else:
+        steps, cfg = max(int(b.get("steps") or 25), 20), float(b.get("guidanceScale") or 6.0)
     seed = b.get("seed")
     def run():
         gpu, pipe = pipes.get()
         try:
             g = torch.Generator(f"cuda:{gpu}").manual_seed(int(seed)) if seed is not None else None
-            img = pipe(prompt=prompt, negative_prompt=b.get("negative") or NEG,
-                       width=w, height=h, num_inference_steps=steps,
-                       guidance_scale=0.0, generator=g).images[0]
+            img = pipe(prompt=prompt, negative_prompt=b.get("negative") or NEG, width=w, height=h,
+                       num_inference_steps=steps, guidance_scale=cfg, generator=g).images[0]
             buf = io.BytesIO(); img.save(buf, "PNG"); return buf.getvalue()
         finally:
             pipes.put((gpu, pipe))
-    from starlette.concurrency import run_in_threadpool
     return Response(await run_in_threadpool(run), media_type="image/png")
 
 @app.post("/align")
 async def align(req: Request):
-    check(req); b = await req.json()
+    check(req, "align"); b = await req.json()
     raw = base64.b64decode(b["audio_b64"])
     def run():
         with tempfile.NamedTemporaryFile(suffix=".wav") as f:
             f.write(raw); f.flush()
             with whisper_lock:
-                segs, _ = whisper.transcribe(f.name, language="en", word_timestamps=True,
-                                             initial_prompt=(b.get("text") or "")[:400])
+                segs, _ = W["model"].transcribe(f.name, language="en", word_timestamps=True,
+                                                initial_prompt=(b.get("text") or "")[:400])
                 return [{"word": w.word.strip(), "start": round(w.start, 3), "end": round(w.end, 3)}
                         for s in segs for w in (s.words or []) if w.word.strip()]
-    from starlette.concurrency import run_in_threadpool
     return {"words": await run_in_threadpool(run)}
+
+@app.post("/chatterbox")
+async def chatterbox(req: Request):
+    check(req, "chatterbox"); b = await req.json()
+    job_id = secrets.token_hex(8)
+    JOBS[job_id] = {"status": "pending"}
+    threading.Thread(target=_run_chatterbox, args=(job_id, b), daemon=True).start()
+    return {"id": job_id}
+
+@app.get("/job/{job_id}")
+def job(job_id: str, req: Request):
+    check(req)
+    j = JOBS.get(job_id)
+    if not j: raise HTTPException(404, "no such job")
+    if j["status"] == "pending": return Response(status_code=202)
+    if j["status"] == "error":   raise HTTPException(500, j["err"])
+    JOBS.pop(job_id, None)
+    return Response(j["wav"], media_type="audio/wav")
 
 @app.post("/shutdown")
 def shutdown(req: Request):
     check(req); state["stop"] = True
     return {"ok": True}
 
-# ── Start server + tunnel ───────────────────────────────────────────────────
+# ── Start loaders, server and tunnel all at once ───────────────────────────
+for name, fn in [("image", _load_images), ("tts", _load_kokoro),
+                 ("align", _load_whisper), ("chatterbox", _load_chatterbox)]:
+    if name in NEED:
+        LOADING.add(name)
+        threading.Thread(target=fn, daemon=True).start()
+
 server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
 threading.Thread(target=server.run, daemon=True).start()
-time.sleep(3)
+_cf.join()
 
+import re as _re
 tunnel = subprocess.Popen(["/kaggle/working/cloudflared", "tunnel", "--no-autoupdate",
                            "--url", f"http://127.0.0.1:{PORT}"],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 url = None
 for line in tunnel.stdout:
-    m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+    m = _re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
     if m: url = m.group(0); break
-threading.Thread(target=lambda: [None for _ in tunnel.stdout], daemon=True).start()  # drain logs
+threading.Thread(target=lambda: [None for _ in tunnel.stdout], daemon=True).start()
 
 print("\n" + "═" * 60)
-print("✅ APEX GPU server ready")
+log("✅ APEX GPU server online (models keep loading in the background)")
 print("APEX_GPU_URL =", url)
 print("APEX_GPU_KEY =", API_KEY)
-print("═" * 60)
-if NTFY_TOPIC and url:
-    try:
-        urllib.request.urlopen(urllib.request.Request(
-            f"https://ntfy.sh/{NTFY_TOPIC}", data=url.encode(), method="POST"), timeout=15)
-        print("Announced URL to ntfy topic")
-    except Exception as e:
-        print("ntfy announce failed:", e)
+print("═" * 60, flush=True)
+announce(url if url else "ERROR: cloudflared tunnel did not start")
 
-# ── Keep alive until idle / shutdown ────────────────────────────────────────
+# ── Keep alive until idle / shutdown; report if everything failed ──────────
 state["last"] = time.time()
+reported = False
 try:
-    while not state["stop"] and time.time() - state["last"] < IDLE_MINUTES * 60:
-        time.sleep(10)
+    while not state["stop"]:
+        if not reported and not LOADING:
+            reported = True
+            log(f"All loaders finished. Ready: {FEATURES}")
+            if not FEATURES:
+                announce("ERROR: nothing loaded on Kaggle — see notebook log"); break
+        if time.time() - state["last"] > IDLE_MINUTES * 60:
+            log("Idle timeout"); break
+        time.sleep(5)
 finally:
-    print("Stopping (idle or /shutdown).")
+    log("Stopping.")
     tunnel.terminate(); server.should_exit = True

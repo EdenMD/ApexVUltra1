@@ -135,6 +135,21 @@ module.exports = {
             ],
         },
 
+        // 7b ── Chatterbox: expressive voice (needs Kaggle; otherwise Kokoro reads it)
+        //      Add voiceSample: './voices/me.wav' (10–20s clean clip) to clone a voice.
+        {
+            transition: 'fade', transitionDuration: 0.4,
+            tts: { text: 'This line uses Chatterbox. It sounds more human, with real emotion in the delivery.',
+                   engine: 'chatterbox', exaggeration: 0.6, cfgWeight: 0.45 },
+            captions: { style: 'highlight', position: 'bottom', fontSize: 60, color: '#ffffff',
+                        highlightColor: '#4ecdc4', bgColor: 'rgba(0,0,0,0.55)', wordsPerChunk: 3, maxWidth: 0.88 },
+            layers: [
+                { type: 'gradient', gradientType: 'radial', colors: ['#002020', '#000'] },
+                { type: 'neon-text', text: 'CHATTERBOX', x: 540, y: 800, fontSize: 110 },
+                { type: 'waveform', vizStyle: 'bars', x: 80, y: 1100, width: 920, height: 120, bars: 48, color: '#4ecdc4' },
+            ],
+        },
+
         // 8 ── Precise word timing (WhisperX / GPU align / estimator) + lyrics line
         {
             transition: 'split-v', transitionDuration: 0.5,

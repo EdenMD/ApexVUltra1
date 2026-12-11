@@ -49,10 +49,24 @@ jobs:
         run: |
           if [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ]; then
             KEY=$(openssl rand -hex 24); TOPIC="apex-$(openssl rand -hex 12)"
+            # Load only the models this config uses (faster Kaggle startup).
+            CONFIG_FILE="${{ github.event.inputs.config || 'config.js' }}"
+            NEED=$(node -e '
+              const c = require(require("path").resolve(process.argv[1]));
+              Promise.resolve(typeof c === "function" ? c() : c).then(cfg => {
+                const j = JSON.stringify(cfg), n = new Set();
+                if (/"type":"ai-image"/.test(j)) n.add("image");
+                if (/"tts":\{/.test(j)) n.add("tts");
+                if (/"(subtitleBurn|lyricsTiming)":"(whisperx|precise)"/.test(j)) n.add("align");
+                if (/"(engine|ttsEngine)":"chatterbox"/.test(j)) { n.add("chatterbox"); n.add("tts"); }
+                console.log([...n].join(",") || "tts");
+              }).catch(() => console.log("image,tts,align,chatterbox"));
+            ' "$CONFIG_FILE" 2>/dev/null || echo "image,tts,align,chatterbox")
+            echo "🧠 Kaggle will load: $NEED"
             echo "::add-mask::$KEY"; echo "::add-mask::$TOPIC"
             mkdir -p /tmp/kgl
-            sed -e "s/__APEX_GPU_KEY__/$KEY/" -e "s/__APEX_NTFY_TOPIC__/$TOPIC/" \
-                -e "s/^IDLE_MINUTES  = 30/IDLE_MINUTES  = 10/" \
+            sed -e "s/__APEX_GPU_KEY__/$KEY/" -e "s/__APEX_NTFY_TOPIC__/$TOPIC/" -e "s/__APEX_NEED__/$NEED/" \
+                -e "s/^IDLE_MINUTES   = 30/IDLE_MINUTES   = 10/" \
               kaggle/apex_gpu_server.py > /tmp/kgl/apex_gpu_server.py
             cat > /tmp/kgl/kernel-metadata.json <<JSON
           {"id":"${KAGGLE_USERNAME}/apex-gpu-server","title":"apex-gpu-server",
@@ -253,6 +267,7 @@ jobs:
           for i in $(seq 1 $TRIES); do
             URL=$(curl -s --max-time 15 "https://ntfy.sh/${APEX_NTFY_TOPIC}/json?poll=1&since=${SINCE}" \
                   | jq -r 'select(.event=="message") | .message' 2>/dev/null | tail -n 1) || URL=""
+            case "$URL" in ERROR*) echo "❌ Kaggle reported: $URL"; echo "⚠️ Using local fallbacks"; exit 0;; esac
             if [ -n "$URL" ] && curl -sf --max-time 20 -H "x-apex-key: $APEX_GPU_KEY" "$URL/health" >/dev/null; then
               echo "APEX_GPU_URL=$URL" >> $GITHUB_ENV
               echo "✅ GPU server online: $URL"; exit 0

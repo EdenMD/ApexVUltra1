@@ -96,10 +96,35 @@ function health() {
     return _health;
 }
 
+// Models load progressively on Kaggle. If `feature` is still in the server's
+// "loading" list, wait for it (up to APEX_GPU_LOAD_WAIT_MS, default 10 min).
+// One shared wait per feature, so parallel callers don't each poll.
+const _featureWait = new Map();
 async function available(feature) {
     const h = await health();
     if (!h || _disabled) return false;
-    return !feature || (h.features || []).includes(feature);
+    if (!feature) return true;
+    if ((h.features || []).includes(feature)) return true;
+    if (!_featureWait.has(feature)) {
+        _featureWait.set(feature, (async () => {
+            const deadline = Date.now() + parseInt(process.env.APEX_GPU_LOAD_WAIT_MS || '600000', 10);
+            let warned = false;
+            while (Date.now() < deadline && !_disabled) {
+                const cur = await _request('/health', null, { retries: 1 });
+                if (!cur) return false;
+                if ((cur.features || []).includes(feature)) {
+                    if (warned) console.log(`[GPU] ${feature} ready`);
+                    return true;
+                }
+                if (!(cur.loading || []).includes(feature)) return false;   // failed or not requested
+                if (!warned) { console.log(`[GPU] Waiting for '${feature}' to finish loading on Kaggle...`); warned = true; }
+                await new Promise(r => setTimeout(r, 5000));
+            }
+            console.warn(`[GPU] '${feature}' not available — using local fallback.`);
+            return false;
+        })());
+    }
+    return _featureWait.get(feature);
 }
 
 // ── TTS ─────────────────────────────────────────────────────────────────────
@@ -115,6 +140,70 @@ function tts(text, voice, speed) {
         })());
     }
     return _ttsMemo.get(key);
+}
+
+// ── Chatterbox (expressive TTS + voice cloning) ─────────────────────────────
+// Loads in the background on Kaggle, so we poll /health for up to
+// APEX_CHATTERBOX_WAIT_MS (default 8 min) before giving up → Kokoro.
+function chatterboxReady() { return available('chatterbox'); }
+
+const _sampleCache = new Map();
+async function _loadSample(src) {
+    if (!src) return null;
+    if (_sampleCache.has(src)) return _sampleCache.get(src);
+    const p = (async () => {
+        try {
+            let buf;
+            if (/^https?:\/\//i.test(src)) {
+                const res = await fetch(src);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                buf = Buffer.from(await res.arrayBuffer());
+            } else {
+                buf = fs.readFileSync(require('path').resolve(src));
+            }
+            const ext = (require('path').extname(src.split('?')[0]) || '.wav').toLowerCase();
+            return { b64: buf.toString('base64'), ext };
+        } catch (e) {
+            console.warn(`[GPU] Voice sample '${src}' could not be read (${e.message}) — using Chatterbox default voice.`);
+            return null;
+        }
+    })();
+    _sampleCache.set(src, p);
+    return p;
+}
+
+const _cbMemo = new Map();
+function chatterbox(text, o = {}) {
+    const key = crypto.createHash('sha1').update(JSON.stringify([text, o.voiceSample, o.exaggeration, o.cfgWeight, o.temperature])).digest('hex');
+    if (!_cbMemo.has(key)) {
+        _cbMemo.set(key, (async () => {
+            if (!(await chatterboxReady())) return null;
+            const sample = await _loadSample(o.voiceSample);
+            const job = await _request('/chatterbox', {
+                text,
+                sample_b64:   sample?.b64 || '',
+                sample_ext:   sample?.ext || '.wav',
+                exaggeration: o.exaggeration ?? 0.5,
+                cfgWeight:    o.cfgWeight ?? 0.5,
+                temperature:  o.temperature ?? 0.8,
+            });
+            if (!job || !job.id) return null;
+            const deadline = Date.now() + 10 * 60 * 1000;
+            while (Date.now() < deadline) {
+                await new Promise(r => setTimeout(r, 2000));
+                try {
+                    const res = await fetch(`${BASE}/job/${job.id}`, { headers: { 'x-apex-key': KEY } });
+                    if (res.status === 202) continue;
+                    if (!res.ok) { console.warn(`[GPU] Chatterbox job failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`); return null; }
+                    const buf = Buffer.from(await res.arrayBuffer());
+                    return buf.length > 1000 ? buf : null;
+                } catch (e) { /* transient tunnel hiccup — keep polling */ }
+            }
+            console.warn('[GPU] Chatterbox job timed out');
+            return null;
+        })());
+    }
+    return _cbMemo.get(key);
 }
 
 // ── Images ──────────────────────────────────────────────────────────────────
@@ -162,4 +251,4 @@ async function mapPool(items, limit, fn) {
     return out;
 }
 
-module.exports = { enabled: !!BASE, health, available, tts, image, align, mapPool, CONCURRENCY };
+module.exports = { enabled: !!BASE, health, available, tts, chatterbox, image, align, mapPool, CONCURRENCY };

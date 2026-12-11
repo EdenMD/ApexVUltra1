@@ -432,10 +432,11 @@ async function _generateTTSCore(text, outPath, options = {}) {
     // Remote GPU (Kaggle) path — opt-in via APEX_GPU_URL. Any failure falls
     // through to the unchanged local Kokoro → espeak-ng chain below.
     if (gpuRemote.enabled) {
-        const buf = await gpuRemote.tts(text, voice, speed);
+        const buf = await _remoteTTS(text, options, voice, speed);
         if (buf) {
             fs.writeFileSync(outPath, buf);
-            console.log(`[TTS] ✓ (GPU) ${path.basename(outPath)} ${(buf.length / 1024).toFixed(1)}KB`);
+            const tag = options.engine === 'chatterbox' && buf._engine === 'chatterbox' ? 'Chatterbox' : 'GPU';
+            console.log(`[TTS] ✓ (${tag}) ${path.basename(outPath)} ${(buf.length / 1024).toFixed(1)}KB`);
             return outPath;
         }
     }
@@ -626,12 +627,24 @@ async function extractAmplitudeEnvelope(wavPath, fps, totalFrames) {
 // sequential per-scene loop in engine-ci.js just picks up finished audio.
 // No-op when APEX_GPU_URL isn't set. Uses the exact voice/speed resolution
 // of _generateTTSCore so the memo keys match.
+// engine: 'chatterbox' → expressive Chatterbox (optional voiceSample clone);
+// if Chatterbox isn't available it falls back to Kokoro on the GPU, then to
+// local Kokoro / espeak exactly as before.
+async function _remoteTTS(text, options, voice, speed) {
+    if (options.engine === 'chatterbox') {
+        const cb = await gpuRemote.chatterbox(text, options);
+        if (cb) { cb._engine = 'chatterbox'; return cb; }
+        console.warn('[TTS] Chatterbox unavailable for this scene — using Kokoro');
+    }
+    return gpuRemote.tts(text, voice, speed);
+}
+
 function prefetchTTS(items) {
     if (!gpuRemote.enabled) return;
     for (const { text, options = {} } of items) {
         if (!text) continue;
         const preset = EMOTION_PRESETS[options.emotion || 'neutral'] || EMOTION_PRESETS.neutral;
-        gpuRemote.tts(text, options.voice || 'af_heart', options.speed ?? preset.speed);
+        _remoteTTS(text, options, options.voice || 'af_heart', options.speed ?? preset.speed).catch(() => {});
     }
 }
 

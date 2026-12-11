@@ -8,6 +8,10 @@ old local path automatically (Kokoro CPU → espeak, Pollinations, local Whisper
 - `/tts`   Kokoro TTS (all scenes in parallel, started at engine boot)
 - `/image` SDXL (Juggernaut XL v9 + SDXL-Lightning 8-step), one pipeline per GPU
 - `/align` faster-whisper word timestamps (replaces CPU WhisperX)
+- `/chatterbox` Chatterbox TTS (more human, emotion control, voice cloning). Loads in the
+  background a few minutes after the server is up. Per scene: `tts: { engine: 'chatterbox',
+  voiceSample: './voices/me.wav', exaggeration: 0.5, cfgWeight: 0.5 }`. Falls back to Kokoro
+  if unavailable. See voices/README.md.
 
 ## Setup — Manual mode (you start the cell)
 1. Kaggle notebook → Accelerator **GPU T4 x2**, Internet **ON** (phone-verified account).
