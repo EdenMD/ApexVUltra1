@@ -1,142 +1,125 @@
-// config.divide-by-infinity.js  (v2 — corrected to support the theory, not debunk it)
-// "Why infinite life erases meaning" — the study hook (people can't answer
-// what they'd DO in heaven forever) into the math translation (value needs
-// an edge; 70/∞ collapses because measurement itself needs a boundary).
-// am_michael voice, math-latex-explainer for the equation scene only —
-// scene 1 is plain text/hook layers since it's narrative, not equation-driven.
-//
-// Trigger words are matched against the EXACT tts.text below (normalized:
-// lowercased, punctuation stripped). If you edit the narration, re-check
-// occurrence counts match, or check render logs for "fallback-fired".
-//
-// Run with:  VIDEO_CONFIG=config.divide-by-infinity.js node engine-ci.js
+/**
+ * config.kaggle-test.js — tests the Kaggle GPU features only
+ *   1–2. AI image (SDXL on Kaggle), photoreal + illustration
+ *   3.   Chatterbox — default voice (no sample)
+ *   4.   Chatterbox — cloned from your sample
+ *   5.   Word timing (GPU aligner) on the cloned voice
+ *   6.   Kokoro baseline
+ *
+ * Dynamic config: before the engine starts, it downloads your voice sample
+ * and converts it (AAC/MP3/anything) to clean mono WAV with ffmpeg, then
+ * uses the local WAV. If ffmpeg or the download fails, it falls back to the
+ * original URL so the run never breaks.
+ *
+ * Run: gh workflow run "Generate Video" -f config=config.kaggle-test.js
+ */
+const fs   = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
 
-module.exports = {
-    output: {
-        title:  'divide-by-infinity',
-        format: 'portrait',
-        fps:    30,
-        crf:    23,
-        preset: 'fast',
-        bgMusic:    { mood: 'calm' },
-        bgMusicVol: 0.07,
-        postProcess: { grain: true, grainStrength: 0.015, vignette: true, vignetteStrength: 0.35 },
-    },
+const SAMPLE_URL = 'https://files.catbox.moe/ya072o.aac';
+const SAMPLE_WAV = path.resolve('voices', 'my-voice.wav');
 
-    defaults: { voice: 'am_michael', transition: 'fade', transitionDuration: 0.35 },
+async function prepareVoiceSample() {
+    if (fs.existsSync(SAMPLE_WAV) && fs.statSync(SAMPLE_WAV).size > 10000) return SAMPLE_WAV;
+    try {
+        fs.mkdirSync(path.dirname(SAMPLE_WAV), { recursive: true });
+        const res = await fetch(SAMPLE_URL, { signal: AbortSignal.timeout(30000) });
+        if (!res.ok) throw new Error(`download HTTP ${res.status}`);
+        const raw = SAMPLE_WAV.replace(/\.wav$/, path.extname(SAMPLE_URL) || '.audio');
+        fs.writeFileSync(raw, Buffer.from(await res.arrayBuffer()));
+        // mono · 24 kHz · first 30 s · trimmed silence at the start
+        const r = spawnSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', raw,
+            '-af', 'silenceremove=start_periods=1:start_threshold=-45dB',
+            '-ac', '1', '-ar', '24000', '-t', '30', SAMPLE_WAV], { timeout: 60000 });
+        if (r.status !== 0 || !fs.existsSync(SAMPLE_WAV)) throw new Error('ffmpeg conversion failed');
+        console.log(`[Config] Voice sample ready: ${SAMPLE_WAV}`);
+        return SAMPLE_WAV;
+    } catch (e) {
+        console.warn(`[Config] Voice sample prep failed (${e.message}) — using the original URL`);
+        return SAMPLE_URL;
+    }
+}
+
+module.exports = async () => {
+    const MY_VOICE = await prepareVoiceSample();
+    return {
+    output: { title: 'kaggle-gpu-test', format: 'portrait', fps: 30, crf: 22 },
+    defaults: { voice: 'am_adam', transition: 'fade' },
 
     scenes: [
-        // ── Scene 1 — The study hook, no equation yet ────────────────
+        // 1 ── AI image: photoreal
         {
-            tts: {
-                text: "Researchers once asked a hundred people what they wanted most out of life. The most common answer: live well, then go to heaven. But then they asked a follow up question. What will you actually do there, forever? Most people had no answer. That's the flaw hiding inside infinite paradise. Humans don't actually know how to enjoy something that never ends.",
-                voice: 'am_michael',
-                pauseAfter: 0.6,
-            },
-            captions: true,
+            tts: { text: 'Test one. A photorealistic image generated on the Kaggle GPU.' },
             layers: [
-                { type: 'gradient', gradientType: 'linear', colors: ['#0a0410', '#1a0a20'], angle: 150 },
-                {
-                    type: 'text', text: 'WHY INFINITE LIFE ERASES MEANING', x: 540, y: 190, fontSize: 36,
-                    fontFamily: 'Arial Black, sans-serif', color: '#c77dff', align: 'center', hookLayer: true,
-                },
-                {
-                    type: 'text', text: '100 PEOPLE ASKED:', x: 540, y: 820, fontSize: 34,
-                    fontFamily: 'Arial, sans-serif', color: 'rgba(255,255,255,0.7)', align: 'center',
-                },
-                {
-                    type: 'text', text: '"What will you do in\nheaven... forever?"', x: 540, y: 920, fontSize: 46,
-                    fontFamily: 'Arial Black, sans-serif', color: '#ffffff', align: 'center',
-                },
-                {
-                    type: 'text', text: 'Most had no answer.', x: 540, y: 1120, fontSize: 38,
-                    fontFamily: 'Arial, sans-serif', color: '#ff5555', align: 'center',
-                },
+                { type: 'ai-image', prompt: 'a lone astronaut standing on a red desert planet, two moons in the sky, dust storm on the horizon',
+                  style: 'cinematic', genWidth: 768, genHeight: 1344, seed: 7,
+                  x: 0, y: 0, width: 1080, height: 1920, fit: 'cover', kenBurns: 'zoom-in', kenBurnsAmount: 0.1 },
+                { type: 'text', text: 'SDXL · PHOTOREAL', x: 540, y: 220, fontSize: 64, color: '#ffffff', stroke: true, strokeColor: '#000', strokeWidth: 6 },
             ],
         },
 
-        // ── Scene 2 — The math: value needs an edge ──────────────────
+        // 2 ── AI image: illustration
         {
-            tts: {
-                text: "Here's the math behind that discomfort. Something only has value if it has an edge, a limit, an end. Take your seventy years and divide them by infinity. The fraction collapses toward zero. Not because your life is worthless, but because infinity has no edge to measure against. Endless time doesn't add meaning, it erases the need for it, because meaning is built from limits, from urgency, from the fact that it runs out.",
-                voice: 'am_michael',
-                pauseAfter: 0.6,
-            },
-            captions: false,
+            tts: { text: 'Test two. The same model in an illustrated style.' },
             layers: [
-                { type: 'background', color: '#0a0a12', noise: true, noiseOpacity: 0.03 },
-                {
-                    type:      'html-record',
-                    src:       './ApexCasing/math-latex-explainer.html?tag=div-inf-2v2',
-                    audioSync: true,
-                    data: {
-                        theme: { accent: '#ff5555', text: '#ffffff' },
-                        commands: [
-                            // "divide them by infinity" — 1st mention of "infinity"
-                            { id: 'eq1', type: 'write', latex: '\\dfrac{70}{\\infty}', x: 540, y: 720, size: 68,
-                              trigger: { wordText: 'infinity', occurrence: 1 } },
-
-                            // "collapses toward zero" — the fraction resolves
-                            { id: 'hl1', type: 'highlight', target: 'eq1',
-                              trigger: { wordText: 'zero', occurrence: 1 } },
-
-                            // chained off the highlight — show it actually landing at 0
-                            { id: 'eq2', type: 'write', latex: '\\dfrac{70}{\\infty} \\;\\longrightarrow\\; 0',
-                              x: 540, y: 900, size: 56,
-                              trigger: { afterId: 'hl1', offset: 0.4 } },
-
-                            // "not because your life is worthless" — glow right as the
-                            // narration reassures, then subverts that reassurance
-                            { id: 'hl2', type: 'highlight', target: 'eq2', holdSec: 1.2,
-                              trigger: { wordText: 'worthless', occurrence: 1 } },
-
-                            // clear before the closing statement
-                            { id: 'clr', type: 'clearAll',
-                              trigger: { afterId: 'hl2', offset: 1.3 } },
-
-                            // "from urgency" — the closing line, ties limit = meaning together
-                            { id: 'final', type: 'write', latex: '\\text{no edge} \\;=\\; \\text{no meaning}',
-                              x: 540, y: 900, size: 50,
-                              trigger: { wordText: 'urgency', occurrence: 1 } },
-                        ],
-                    },
-                    waitFor: '[data-ready="1"]',
-                    duration: 14,
-                    fps: 30,
-                    viewport: { width: 1080, height: 1920 },
-                    x: 0, y: 0, width: 1080, height: 1920, fit: 'cover',
-                },
+                { type: 'ai-image', prompt: 'cozy japanese street at night, lanterns, rain reflections, cat on a wall',
+                  style: 'illustration', genWidth: 768, genHeight: 1344, seed: 21,
+                  x: 0, y: 0, width: 1080, height: 1920, fit: 'cover', kenBurns: 'zoom-out', kenBurnsAmount: 0.1 },
+                { type: 'text', text: 'SDXL · ILLUSTRATION', x: 540, y: 220, fontSize: 64, color: '#ffffff', stroke: true, strokeColor: '#000', strokeWidth: 6 },
             ],
         },
 
-        // ── Scene 3 — Subscribe CTA with a Giphy sticker ─────────────
+        // 3 ── Chatterbox, default voice (no sample)
         {
-            tts: {
-                text: "Subscribe and like this video for more.",
-                voice: 'am_michael',
-                pauseAfter: 0.4,
-            },
-            captions: false,
+            tts: { text: 'Test three. This is Chatterbox with its default voice. Notice the natural rhythm and emotion.',
+                   engine: 'chatterbox', exaggeration: 0.55, cfgWeight: 0.5 },
+            captions: { style: 'highlight', position: 'bottom', fontSize: 58, color: '#fff', highlightColor: '#4ecdc4',
+                        bgColor: 'rgba(0,0,0,0.55)', wordsPerChunk: 3, maxWidth: 0.88 },
             layers: [
-                { type: 'gradient', gradientType: 'linear', colors: ['#0a0410', '#1a0a20'], angle: 150 },
-                {
-                    type:    'giphy',
-                    query:   'subscribe animation',
-                    sticker: true,                     // transparent background, floats over the gradient
-                    resultIndex: 0,                     // top search result — bump to 1, 2, etc. to try alternates
-                    x: 190, y: 620,
-                    width: 700, height: 700,
-                    fit: 'contain',
-                },
-                {
-                    type: 'text', text: 'SUBSCRIBE', x: 540, y: 1420, fontSize: 64,
-                    fontFamily: 'Arial Black, sans-serif', color: '#ffffff', align: 'center',
-                },
-                {
-                    type: 'text', text: 'LIKE THIS VIDEO FOR MORE', x: 540, y: 1500, fontSize: 34,
-                    fontFamily: 'Arial, sans-serif', color: 'rgba(255,255,255,0.75)', align: 'center',
-                },
+                { type: 'gradient', gradientType: 'radial', colors: ['#002020', '#000'] },
+                { type: 'neon-text', text: 'CHATTERBOX', x: 540, y: 700, fontSize: 104 },
+                { type: 'text', text: 'default voice', x: 540, y: 830, fontSize: 48, color: 'rgba(255,255,255,0.8)' },
+                { type: 'waveform', vizStyle: 'bars', x: 80, y: 1050, width: 920, height: 120, bars: 48, color: '#4ecdc4' },
+            ],
+        },
+
+        // 4 ── Chatterbox, cloned from your sample
+        {
+            tts: { text: 'Test four. This line is spoken in a voice cloned from the sample audio file.',
+                   engine: 'chatterbox', voiceSample: MY_VOICE, exaggeration: 0.5, cfgWeight: 0.5 },
+            captions: { style: 'highlight', position: 'bottom', fontSize: 58, color: '#fff', highlightColor: '#ffdd00',
+                        bgColor: 'rgba(0,0,0,0.55)', wordsPerChunk: 3, maxWidth: 0.88 },
+            layers: [
+                { type: 'gradient', gradientType: 'radial', colors: ['#201000', '#000'] },
+                { type: 'neon-text', text: 'VOICE CLONE', x: 540, y: 700, fontSize: 104 },
+                { type: 'text', text: 'from your sample', x: 540, y: 830, fontSize: 48, color: 'rgba(255,255,255,0.8)' },
+                { type: 'waveform', vizStyle: 'bars', x: 80, y: 1050, width: 920, height: 120, bars: 48, color: '#ffdd00' },
+            ],
+        },
+
+        // 5 ── Word timing (GPU aligner) on the cloned voice
+        {
+            lyricsTiming: 'whisperx',
+            tts: { text: 'Test five. Every word should light up exactly when it is spoken.',
+                   engine: 'chatterbox', voiceSample: MY_VOICE },
+            layers: [
+                { type: 'gradient', gradientType: 'linear', colors: ['#200020', '#000'], angle: 180 },
+                { type: 'lyrics-line', position: 'middle', fontSize: 74, activeColor: '#ffdd00',
+                  doneColor: '#ffffff', pendingColor: 'rgba(255,255,255,0.35)' },
+            ],
+        },
+
+        // 6 ── Kokoro baseline for comparison
+        {
+            tts: { text: 'Test six. This is Kokoro, for comparison with Chatterbox.', voice: 'af_heart' },
+            captions: { style: 'highlight', position: 'bottom', fontSize: 58, color: '#fff', highlightColor: '#ff3b5c',
+                        bgColor: 'rgba(0,0,0,0.55)', wordsPerChunk: 3, maxWidth: 0.88 },
+            layers: [
+                { type: 'gradient', gradientType: 'radial', colors: ['#1a0010', '#000'] },
+                { type: 'neon-text', text: 'KOKORO', x: 540, y: 760, fontSize: 110 },
             ],
         },
     ],
+};
 };
