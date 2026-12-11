@@ -2344,3 +2344,9 @@ the workflow apt-get install step.
 
 *APEX Video Engine v2.4*
 *Engine file: `engine-ci.js` | Modules: `src/`*
+
+---
+
+## ApexVUltra: Kaggle GPU + parallel render
+**How to use it:** [documentations/Using_ApexVUltra.md](documentations/Using_ApexVUltra.md) · starter config: `config.template.js`  
+How it works inside (optional): [documentations/Ultra_Internals.md](documentations/Ultra_Internals.md)

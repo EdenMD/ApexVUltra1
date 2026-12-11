@@ -15,8 +15,8 @@ module.exports = {
     defaults: { transition: 'fade' },
     scenes: [
         {
-            audioSrc:     'https://files.catbox.moe/ya072o.aac',          // ← your file
-           
+            audioSrc:     './audio/verse1.mp3',          // ← your file
+            lyricsText:   'Replace this with the exact words of verse one',
             lyricsTiming: 'whisperx',
             lyricsWordsPerLine: 5,
             layers: [
