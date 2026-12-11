@@ -133,21 +133,30 @@ async function ensureKokoro(workDir) {
     fs.mkdirSync(kokoroDir, { recursive: true });
     fs.writeFileSync(pyDest, buildPyScript());
 
-    if (fs.existsSync(flagFile)) {
-        kokoroPyPath = pyDest;
-        kokoroReady  = true;
-        console.log('[TTS] Kokoro ready (cached)');
-        return;
-    }
-
-    // Remote GPU online → Kokoro runs on Kaggle; skip the local install.
-    // If the server dies mid-run, the local call fails fast and the existing
-    // espeak-ng fallback takes over.
-    if (await gpuRemote.available('tts')) {
+    // Remote GPU online → Kokoro runs on Kaggle; skip local checks/installs.
+    if (gpuRemote.enabled && await gpuRemote.available('tts')) {
         kokoroPyPath = pyDest;
         kokoroReady  = true;
         console.log('[TTS] Using remote GPU Kokoro — local install skipped');
         return;
+    }
+
+    // The .ready flag can come from a restored cache while the Python packages
+    // are missing (GPU-mode runs skip the pip install). Verify it really works.
+    if (fs.existsSync(flagFile)) {
+        let ok = false;
+        try {
+            execSync('python3 -c "import numpy, soundfile, kokoro"', { stdio: 'ignore', timeout: 60000 });
+            ok = true;
+        } catch (e) { /* fall through to install */ }
+        if (ok) {
+            kokoroPyPath = pyDest;
+            kokoroReady  = true;
+            console.log('[TTS] Kokoro ready (cached)');
+            return;
+        }
+        console.log('[TTS] Cached Kokoro flag found but packages are missing — reinstalling');
+        try { fs.unlinkSync(flagFile); } catch (e) {}
     }
 
     console.log('[TTS] Installing Kokoro TTS (first run ~2–3 min)...');

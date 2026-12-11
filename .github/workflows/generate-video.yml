@@ -88,6 +88,9 @@ jobs:
                 printf '{"username":"%s","key":"%s"}' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
                 chmod 600 ~/.kaggle/kaggle.json ;;
             esac
+            # Stale sessions from earlier runs hold the GPU slot and make the new
+            # kernel wait in Kaggle's queue — clear them before pushing.
+            python3 scripts/kaggle-stop-all.py || true
             if kaggle kernels push -p /tmp/kgl; then
               echo "GPU_MODE=auto" >> $GITHUB_ENV
               echo "APEX_GPU_KEY=$KEY" >> $GITHUB_ENV

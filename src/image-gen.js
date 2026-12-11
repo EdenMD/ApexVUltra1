@@ -98,7 +98,16 @@ async function generateAIImages(scenes, workDir) {
                 : '';
 
             const id      = `s${si}_l${li}`;
-            const outPath = path.join(imgDir, `${id}.png`);
+            // Content-addressed: any change to prompt/style/size/seed/backend gets a
+            // fresh file, so a cached image from an old prompt or from the fallback
+            // generator is never silently reused for the Kaggle GPU model.
+            const sig = require('crypto').createHash('sha1').update(JSON.stringify([
+                layer.prompt, stylePrefix, animeStyle, modelKey,
+                layer.genWidth || defaultSz, layer.genHeight || defaultSz,
+                layer.seed ?? null, layer.negative || '', layer.steps ?? null, layer.guidanceScale ?? null,
+                gpuRemote.enabled ? 'remote-gpu' : 'local',
+            ])).digest('hex').slice(0, 10);
+            const outPath = path.join(imgDir, `${id}_${sig}.png`);
 
             tasks.push({
                 id,

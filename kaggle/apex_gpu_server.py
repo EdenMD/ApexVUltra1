@@ -117,6 +117,21 @@ def loader(name):
         return run
     return deco
 
+# Why a lock: diffusers/transformers build models inside accelerate's
+# "empty weights" (meta-device) context, which patches torch.nn.Module GLOBALLY.
+# If Kokoro or Chatterbox are constructed in another thread at the same time they
+# end up with meta tensors ("v_in is on meta" / "Cannot copy out of meta tensor").
+# So: DOWNLOADS run in parallel, model CONSTRUCTION runs one at a time.
+BUILD_LOCK = threading.Lock()
+
+def prefetch(repo_id, **kw):
+    """Download-only (no model construction) — safe to run in parallel."""
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download(repo_id, **kw)
+    except Exception as e:
+        log(f"prefetch {repo_id}: {str(e)[:120]}")
+
 # ── SDXL: one pipeline per GPU, both GPUs load in parallel ─────────────────
 pipes, LIGHTNING, IMG = queue.Queue(), {"on": True}, {"model": IMAGE_MODEL}
 
@@ -145,11 +160,23 @@ def load_sdxl(model_id, device):
 
 @loader("image")
 def _load_images():
-    # Download once on the first GPU, then the second loads from local cache.
+    from diffusers import StableDiffusionXLPipeline
+    # Parallel download of everything SDXL needs (no construction yet)
+    for mid in dict.fromkeys([IMG["model"], FALLBACK_MODEL]):
+        try:
+            StableDiffusionXLPipeline.download(mid, variant="fp16"); break
+        except Exception:
+            try: StableDiffusionXLPipeline.download(mid); break
+            except Exception as e: log(f"download {mid}: {str(e)[:120]}")
+    prefetch("madebyollin/sdxl-vae-fp16-fix")
+    prefetch(LIGHTNING_LORA[0], allow_patterns=[LIGHTNING_LORA[1]])
+
     def one(i):
         for mid in dict.fromkeys([IMG["model"], FALLBACK_MODEL]):
             try:
-                pipes.put((i, load_sdxl(mid, f"cuda:{i}"))); IMG["model"] = mid
+                with BUILD_LOCK:
+                    pipe = load_sdxl(mid, f"cuda:{i}")
+                pipes.put((i, pipe)); IMG["model"] = mid
                 log(f"SDXL {mid} on cuda:{i} (lightning={LIGHTNING['on']})"); return
             except Exception as e:
                 log(f"⚠ {mid} failed on cuda:{i}: {e}")
@@ -170,8 +197,10 @@ def kokoro_for(lang):
 
 @loader("tts")
 def _load_kokoro():
+    prefetch("hexgrad/Kokoro-82M")
     _apt.join() if _apt.is_alive() else None
-    kokoro_for("a")
+    with BUILD_LOCK:
+        kokoro_for("a")
 
 # ── faster-whisper ──────────────────────────────────────────────────────────
 W = {"model": None}; whisper_lock = threading.Lock()
@@ -190,7 +219,9 @@ JOBS = {}
 @loader("chatterbox")
 def _load_chatterbox():
     from chatterbox.tts import ChatterboxTTS
-    CB["model"] = ChatterboxTTS.from_pretrained(device=f"cuda:{N_GPU - 1}")
+    prefetch("ResembleAI/chatterbox")
+    with BUILD_LOCK:
+        CB["model"] = ChatterboxTTS.from_pretrained(device=f"cuda:{N_GPU - 1}")
 
 def _split_sentences(text, limit=280):
     parts, cur = [], ""
@@ -209,8 +240,13 @@ def _run_chatterbox(job_id, b):
             raw = base64.b64decode(b["sample_b64"])
             key = hashlib.sha1(raw).hexdigest()
             if key not in CB["prompts"]:
-                path = f"/kaggle/working/voice_{key}{b.get('sample_ext') or '.wav'}"
-                open(path, "wb").write(raw); CB["prompts"][key] = path
+                src = f"/kaggle/working/voice_{key}{b.get('sample_ext') or '.wav'}"
+                open(src, "wb").write(raw)
+                # Normalise any format (aac/mp3/m4a/ogg…) to clean mono WAV for cloning
+                path = f"/kaggle/working/voice_{key}_ref.wav"
+                if sh(f"ffmpeg -loglevel error -y -i '{src}' -ac 1 -ar 24000 -t 30 '{path}'") != 0:
+                    path = src
+                CB["prompts"][key] = path
             prompt_path = CB["prompts"][key]
         chunks = []
         with CB["lock"]:
@@ -297,18 +333,33 @@ async def image(req: Request):
             pipes.put((gpu, pipe))
     return Response(await run_in_threadpool(run), media_type="image/png")
 
+def decode_16k(raw: bytes):
+    """Bytes → mono float32 @16 kHz. Bypasses faster-whisper's PyAV decoder,
+    which crashes on Kaggle's av version (unexpected kwarg 'metadata_errors')."""
+    with tempfile.NamedTemporaryFile(suffix=".bin") as f:
+        f.write(raw); f.flush()
+        r = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", f.name, "-f", "f32le",
+                            "-ac", "1", "-ar", "16000", "-"], capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            return np.frombuffer(r.stdout, dtype=np.float32)
+        data, sr = sf.read(f.name, dtype="float32", always_2d=True)       # fallback
+        mono = data.mean(axis=1)
+        if sr != 16000:
+            mono = np.interp(np.linspace(0, len(mono), int(len(mono) * 16000 / sr), endpoint=False),
+                             np.arange(len(mono)), mono).astype(np.float32)
+        return mono
+
 @app.post("/align")
 async def align(req: Request):
     check(req, "align"); b = await req.json()
     raw = base64.b64decode(b["audio_b64"])
     def run():
-        with tempfile.NamedTemporaryFile(suffix=".wav") as f:
-            f.write(raw); f.flush()
-            with whisper_lock:
-                segs, _ = W["model"].transcribe(f.name, language="en", word_timestamps=True,
-                                                initial_prompt=(b.get("text") or "")[:400])
-                return [{"word": w.word.strip(), "start": round(w.start, 3), "end": round(w.end, 3)}
-                        for s in segs for w in (s.words or []) if w.word.strip()]
+        audio = decode_16k(raw)
+        with whisper_lock:
+            segs, _ = W["model"].transcribe(audio, language="en", word_timestamps=True,
+                                            initial_prompt=(b.get("text") or "")[:400])
+            return [{"word": w.word.strip(), "start": round(w.start, 3), "end": round(w.end, 3)}
+                    for s in segs for w in (s.words or []) if w.word.strip()]
     return {"words": await run_in_threadpool(run)}
 
 @app.post("/chatterbox")
