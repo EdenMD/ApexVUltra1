@@ -66,7 +66,7 @@ jobs:
             echo "::add-mask::$KEY"; echo "::add-mask::$TOPIC"
             mkdir -p /tmp/kgl
             sed -e "s/__APEX_GPU_KEY__/$KEY/" -e "s/__APEX_NTFY_TOPIC__/$TOPIC/" -e "s/__APEX_NEED__/$NEED/" \
-                -e "s/^IDLE_MINUTES   = 30/IDLE_MINUTES   = 10/" \
+                -e "s/^IDLE_MINUTES   = 30/IDLE_MINUTES   = 10/" -e "s/^MAX_RUNTIME_MIN = 120/MAX_RUNTIME_MIN = 75/" \
               kaggle/apex_gpu_server.py > /tmp/kgl/apex_gpu_server.py
             cat > /tmp/kgl/kernel-metadata.json <<JSON
           {"id":"${KAGGLE_USERNAME}/apex-gpu-server","title":"apex-gpu-server",
@@ -267,7 +267,8 @@ jobs:
           for i in $(seq 1 $TRIES); do
             URL=$(curl -s --max-time 15 "https://ntfy.sh/${APEX_NTFY_TOPIC}/json?poll=1&since=${SINCE}" \
                   | jq -r 'select(.event=="message") | .message' 2>/dev/null | tail -n 1) || URL=""
-            case "$URL" in ERROR*) echo "❌ Kaggle reported: $URL"; echo "⚠️ Using local fallbacks"; exit 0;; esac
+            case "$URL" in ERROR*) echo "❌ Kaggle reported: $URL"; echo "⚠️ Using local fallbacks"
+              curl -s --max-time 10 -d STOP "https://ntfy.sh/${APEX_NTFY_TOPIC}-ctl" >/dev/null || true; exit 0;; esac
             if [ -n "$URL" ] && curl -sf --max-time 20 -H "x-apex-key: $APEX_GPU_KEY" "$URL/health" >/dev/null; then
               echo "APEX_GPU_URL=$URL" >> $GITHUB_ENV
               echo "✅ GPU server online: $URL"; exit 0
@@ -275,6 +276,8 @@ jobs:
             sleep 10
           done
           echo "⚠️ GPU server not reachable — engine will use local fallbacks"
+          # Don't leave an unreachable kernel burning quota
+          curl -s --max-time 10 -d STOP "https://ntfy.sh/${APEX_NTFY_TOPIC}-ctl" >/dev/null || true
 
       - name: Install local AI fallbacks (GPU server unreachable)
         if: env.GPU_MODE != '' && env.APEX_GPU_URL == ''
@@ -288,6 +291,7 @@ jobs:
           APEX_X264_PRESET:       veryfast
           APEX_HTML_CONCURRENCY:  auto
           APEX_RENDER_WORKERS:    auto
+          APEX_GPU_AUTO_SHUTDOWN: ${{ env.GPU_MODE == 'auto' && '1' || '0' }}
           APEX_GPU_CONCURRENCY:   '4'
           # Lowered from 6144: GitHub-hosted ubuntu-latest runners have ~7GB
           # total RAM. Reserving 6GB for Node's heap left too little for
@@ -308,10 +312,39 @@ jobs:
           FREESOUND_API_KEY:      ${{ secrets.FREESOUND_API_KEY }}
         timeout-minutes: 345
 
-      - name: Stop Kaggle GPU server
-        if: always() && env.GPU_MODE == 'auto' && env.APEX_GPU_URL != ''
+      # Safety net — runs on success, failure AND cancel. Uses two channels:
+      # the server's /shutdown (if connected) and an ntfy STOP signal the
+      # kernel listens for even when the tunnel is down. The kernel also has
+      # its own 10-min idle timeout and 75-min hard cap as last resorts.
+      - name: Stop Kaggle GPU server (always)
+        if: always() && env.GPU_MODE == 'auto'
         run: |
-          curl -s -X POST --max-time 15 -H "x-apex-key: $APEX_GPU_KEY" "$APEX_GPU_URL/shutdown" || true
+          if [ -n "$APEX_GPU_URL" ]; then
+            curl -s -X POST --max-time 15 -H "x-apex-key: $APEX_GPU_KEY" "$APEX_GPU_URL/shutdown" || true
+          fi
+          curl -s --max-time 10 -d STOP "https://ntfy.sh/${APEX_NTFY_TOPIC}-ctl" >/dev/null || true
+          echo "🛑 Kaggle stop signals sent"
+
+      # Free the GPU completely: cancel EVERY running/queued Kaggle session on
+      # the account (ApexV's and any other notebook). Runs on success, failure
+      # and cancel. Only cancels — never deletes anything.
+      - name: Cancel all Kaggle sessions on the account (always)
+        if: always()
+        timeout-minutes: 5
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY:      ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ -z "$KAGGLE_KEY" ]; then echo "⏭  No Kaggle credentials — skipping"; exit 0; fi
+          python3 -c "import kaggle" 2>/dev/null || pip3 install --quiet kaggle six || true
+          mkdir -p ~/.kaggle
+          case "$KAGGLE_KEY" in
+            KGAT_*) printf '%s' "$KAGGLE_KEY" > ~/.kaggle/access_token; chmod 600 ~/.kaggle/access_token
+                    export KAGGLE_API_TOKEN="$KAGGLE_KEY"; unset KAGGLE_KEY ;;
+            *)      printf '{"username":"%s","key":"%s"}' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
+                    chmod 600 ~/.kaggle/kaggle.json ;;
+          esac
+          python3 scripts/kaggle-stop-all.py || true
 
       - name: Upload video (5-platform fallback chain)
         if: success()

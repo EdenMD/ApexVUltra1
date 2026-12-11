@@ -237,6 +237,27 @@ async function align(wavPath, text) {
     return res && Array.isArray(res.words) && res.words.length ? res.words : null;
 }
 
+/**
+ * Tell the Kaggle server to stop (auto mode). Safe to call many times;
+ * only the first call does anything. Also signals via ntfy, which works even
+ * if the tunnel is down. Never throws.
+ */
+let _shutdownSent = false;
+async function shutdown(reason = 'done') {
+    if (_shutdownSent || !BASE || process.env.APEX_GPU_AUTO_SHUTDOWN !== '1') return;
+    _shutdownSent = true;
+    _disabled = true;
+    console.log(`[GPU] Shutting down Kaggle GPU server (${reason})`);
+    const tries = [
+        fetch(BASE + '/shutdown', { method: 'POST', headers: { 'x-apex-key': KEY },
+                                    signal: AbortSignal.timeout(10000) }),
+    ];
+    const topic = process.env.APEX_NTFY_TOPIC;
+    if (topic) tries.push(fetch(`https://ntfy.sh/${topic}-ctl`, { method: 'POST', body: 'STOP',
+                                                                 signal: AbortSignal.timeout(10000) }));
+    await Promise.allSettled(tries);
+}
+
 /** Run async fn over items with limited concurrency (keeps order of results). */
 async function mapPool(items, limit, fn) {
     const out = new Array(items.length);
@@ -251,4 +272,4 @@ async function mapPool(items, limit, fn) {
     return out;
 }
 
-module.exports = { enabled: !!BASE, health, available, tts, chatterbox, image, align, mapPool, CONCURRENCY };
+module.exports = { shutdown, enabled: !!BASE, health, available, tts, chatterbox, image, align, mapPool, CONCURRENCY };

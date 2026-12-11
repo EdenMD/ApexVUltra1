@@ -532,6 +532,10 @@ async function main() {
         }
     }
 
+    // All GPU work (TTS, images, word timing) is done by this point — free
+    // Kaggle now instead of keeping it running through the whole render.
+    await require('./src/gpu-remote').shutdown('GPU work finished');
+
     const timeline    = buildTimeline(config.scenes, sceneAudio);
     const totalDur    = timeline[timeline.length - 1].endTime;
     const totalFrames = Math.ceil(totalDur * FPS);
@@ -1172,14 +1176,29 @@ function resolveAvatarMotion(layer, t, dur, W, H) {
     return { ...layer, x, y };
 }
 
+// Kaggle must never be left running: stop it on any exit path of the main
+// process (success, error, Ctrl-C / runner cancel). Workers never touch it.
+if (!process.env.APEX_WORKER_SNAPSHOT) {
+    const gpuStop = require('./src/gpu-remote').shutdown;
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        process.once(sig, () => { gpuStop(`signal ${sig}`).finally(() => process.exit(130)); });
+    }
+    process.once('uncaughtException', (e) => {
+        console.error('[Engine] Uncaught:', e);
+        gpuStop('crash').finally(() => process.exit(1));
+    });
+}
+
 (process.env.APEX_WORKER_SNAPSHOT ? workerMain() : main())
-    .then(() => {
+    .then(async () => {
+        if (!process.env.APEX_WORKER_SNAPSHOT) await require('./src/gpu-remote').shutdown('engine finished');
         // Force exit — FFmpeg pipe handles can keep Node alive indefinitely.
         // Without this the process hangs until job timeout, blocking upload.
         console.log('[Engine] Process exiting cleanly.');
         process.exit(0);
     })
-    .catch(e => {
+    .catch(async e => {
         console.error('[Engine] FATAL:', e);
+        if (!process.env.APEX_WORKER_SNAPSHOT) await require('./src/gpu-remote').shutdown('engine failed');
         process.exit(1);
     });

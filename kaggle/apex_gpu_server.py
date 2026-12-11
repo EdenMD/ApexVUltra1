@@ -22,7 +22,8 @@ FALLBACK_MODEL = "stabilityai/stable-diffusion-xl-base-1.0"
 LIGHTNING_LORA = ("ByteDance/SDXL-Lightning", "sdxl_lightning_8step_lora.safetensors")
 DEFAULT_STEPS  = 8
 WHISPER_MODEL  = "small"
-IDLE_MINUTES   = 30
+IDLE_MINUTES   = 30          # stop after this long with no requests
+MAX_RUNTIME_MIN = 120         # hard cap no matter what (auto mode sets 75)
 PORT           = 8000
 
 # Manual mode loads everything; auto mode loads only what the config needs.
@@ -361,7 +362,22 @@ print("APEX_GPU_KEY =", API_KEY)
 print("═" * 60, flush=True)
 announce(url if url else "ERROR: cloudflared tunnel did not start")
 
-# ── Keep alive until idle / shutdown; report if everything failed ──────────
+# ── Stop signal from GitHub via ntfy (works even if the tunnel is broken) ──
+def _watch_stop():
+    if not NTFY_TOPIC: return
+    since = int(T0) - 5          # also catches a STOP sent while we were still installing
+    while not state["stop"]:
+        try:
+            with urllib.request.urlopen(f"https://ntfy.sh/{NTFY_TOPIC}-ctl/json?poll=1&since={since}", timeout=20) as r:
+                for line in r.read().decode().splitlines():
+                    if '"STOP"' in line:
+                        log("STOP received from GitHub"); state["stop"] = True
+        except Exception:
+            pass
+        time.sleep(15)
+threading.Thread(target=_watch_stop, daemon=True).start()
+
+# ── Keep alive until: /shutdown · STOP signal · idle · hard runtime cap ────
 state["last"] = time.time()
 reported = False
 try:
@@ -373,7 +389,15 @@ try:
                 announce("ERROR: nothing loaded on Kaggle — see notebook log"); break
         if time.time() - state["last"] > IDLE_MINUTES * 60:
             log("Idle timeout"); break
+        if time.time() - T0 > MAX_RUNTIME_MIN * 60:
+            log("Max runtime reached"); break
         time.sleep(5)
 finally:
-    log("Stopping.")
-    tunnel.terminate(); server.should_exit = True
+    log("Stopping — releasing GPU.")
+    try: tunnel.terminate()
+    except Exception: pass
+    server.should_exit = True
+    sys.stdout.flush()
+    # Hard exit: kills every background thread so the Kaggle session ends now
+    # (in an interactive notebook, also stop the session to free the GPU).
+    os._exit(0)
