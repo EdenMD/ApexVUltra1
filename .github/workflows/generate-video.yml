@@ -60,7 +60,8 @@ jobs:
            "is_private":true,"enable_gpu":true,"enable_internet":true,
            "dataset_sources":[],"competition_sources":[],"kernel_sources":[]}
           JSON
-            pip3 install --quiet kaggle
+            pip3 install --quiet kaggle six
+            python3 -c "import kaggle" 2>/dev/null || pip3 install --quiet "kaggle<1.7" six
             if kaggle kernels push -p /tmp/kgl; then
               echo "GPU_MODE=auto" >> $GITHUB_ENV
               echo "APEX_GPU_KEY=$KEY" >> $GITHUB_ENV
