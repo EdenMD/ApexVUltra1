@@ -25,6 +25,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Kokoro 0.9.x needs Python <3.13; the runner's default python3 moved
+      # past that, which is why `pip install kokoro>=0.9.4` found no match.
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       # ── Optional remote GPU (Kaggle) ──────────────────────────────────────
       # Started FIRST so the model download/load on Kaggle overlaps with the
       # apt/pip/npm setup below. Entirely optional — with none of these
@@ -45,6 +52,7 @@ jobs:
             echo "::add-mask::$KEY"; echo "::add-mask::$TOPIC"
             mkdir -p /tmp/kgl
             sed -e "s/__APEX_GPU_KEY__/$KEY/" -e "s/__APEX_NTFY_TOPIC__/$TOPIC/" \
+                -e "s/^IDLE_MINUTES  = 30/IDLE_MINUTES  = 10/" \
               kaggle/apex_gpu_server.py > /tmp/kgl/apex_gpu_server.py
             cat > /tmp/kgl/kernel-metadata.json <<JSON
           {"id":"${KAGGLE_USERNAME}/apex-gpu-server","title":"apex-gpu-server",
@@ -122,7 +130,7 @@ jobs:
           path: ~/.cache/pip
           # Cache key includes whisperx flag so a config change that adds
           # WhisperX triggers a fresh install rather than reusing stale cache
-          key: kokoro-pip-${{ runner.os }}-v5-wx${{ env.NEED_WHISPERX }}
+          key: kokoro-pip-${{ runner.os }}-py312-v6-wx${{ env.NEED_WHISPERX }}
 
       - name: Cache Kokoro model weights (Hugging Face hub)
         uses: actions/cache@v4
@@ -133,20 +141,16 @@ jobs:
           # cache hit forever and the ~300MB model is never redownloaded.
           key: kokoro-hf-weights-v1
 
-      - name: Install Kokoro TTS
-        run: |
-          pip3 install --quiet --upgrade pip
-          pip3 install --quiet numpy soundfile "misaki[en]" "kokoro>=0.9.4"
-          # Pillow needed for fallback PNG generation
-          pip3 install --quiet Pillow
-          python3 -c "from kokoro import KPipeline; print('Kokoro OK')"
+      # Pillow is always needed (fallback PNGs for ai-image layers).
+      - name: Install Pillow
+        run: pip3 install --quiet Pillow
 
-      - name: Install WhisperX (only when config requires it)
-        if: env.NEED_WHISPERX == 'true'
-        run: |
-          echo "Installing WhisperX for precise word alignment..."
-          pip3 install --quiet whisperx
-          python3 -c "import whisperx; print('WhisperX OK')"
+      # With a Kaggle GPU configured, TTS + word timing run there, so the
+      # local Kokoro/WhisperX installs are skipped. If the GPU server turns
+      # out to be unreachable, "Install local AI fallbacks" below runs them.
+      - name: Install Kokoro TTS (+ WhisperX if needed) — local mode
+        if: env.GPU_MODE == ''
+        run: bash scripts/install-local-ai.sh
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
@@ -244,6 +248,10 @@ jobs:
           done
           echo "⚠️ GPU server not reachable — engine will use local fallbacks"
 
+      - name: Install local AI fallbacks (GPU server unreachable)
+        if: env.GPU_MODE != '' && env.APEX_GPU_URL == ''
+        run: bash scripts/install-local-ai.sh
+
       - name: Generate video
         run: node engine-ci.js
         env:
@@ -271,6 +279,11 @@ jobs:
           PIXABAY_API_KEY:        ${{ secrets.PIXABAY_API_KEY }}
           FREESOUND_API_KEY:      ${{ secrets.FREESOUND_API_KEY }}
         timeout-minutes: 345
+
+      - name: Stop Kaggle GPU server
+        if: always() && env.GPU_MODE == 'auto' && env.APEX_GPU_URL != ''
+        run: |
+          curl -s -X POST --max-time 15 -H "x-apex-key: $APEX_GPU_KEY" "$APEX_GPU_URL/shutdown" || true
 
       - name: Upload video (5-platform fallback chain)
         if: success()
@@ -392,11 +405,6 @@ jobs:
           fi
 
      
-      - name: Stop Kaggle GPU server
-        if: always() && env.GPU_MODE == 'auto' && env.APEX_GPU_URL != ''
-        run: |
-          curl -s -X POST --max-time 15 -H "x-apex-key: $APEX_GPU_KEY" "$APEX_GPU_URL/shutdown" || true
-
       - name: Upload debug logs on failure
         if: failure()
         uses: actions/upload-artifact@v4

@@ -140,6 +140,16 @@ async function ensureKokoro(workDir) {
         return;
     }
 
+    // Remote GPU online → Kokoro runs on Kaggle; skip the local install.
+    // If the server dies mid-run, the local call fails fast and the existing
+    // espeak-ng fallback takes over.
+    if (await gpuRemote.available('tts')) {
+        kokoroPyPath = pyDest;
+        kokoroReady  = true;
+        console.log('[TTS] Using remote GPU Kokoro — local install skipped');
+        return;
+    }
+
     console.log('[TTS] Installing Kokoro TTS (first run ~2–3 min)...');
 
     try {
